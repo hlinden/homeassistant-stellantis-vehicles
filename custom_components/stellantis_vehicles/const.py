@@ -249,6 +249,16 @@ PRECONDITIONING_PROGRAMS_OVERRIDE_TTL = 300
 # lost. Program writes are resent once after this many seconds.
 COMMAND_RETRY_DELAY = 30
 
+# A timeout is only resent if it arrives within this many seconds of the
+# command being sent. The platform sometimes reports a timeout hours late, and
+# a resend then wrote programs that had been written a day earlier and had long
+# been replaced or given up on (measured 25 and 27 November 2026, 19 and 23 h).
+COMMAND_RETRY_MAX_AGE = 300
+
+# Status booked for a program write or clear that never got a final status
+# within PRECONDITIONING_PROGRAMS_OVERRIDE_TTL (see _check_unconfirmed_commands).
+COMMAND_STATUS_UNCONFIRMED = "unconfirmed"
+
 # Seconds the automatic clear waits after a failed attempt before the next
 # one, by number of failures so far; the last step repeats. An attempt is only
 # made on an update that brought fresh vehicle data, so an asleep vehicle is

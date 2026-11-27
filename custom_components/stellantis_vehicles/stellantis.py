@@ -1196,6 +1196,9 @@ class StellantisVehicles(StellantisOauth):
                             _LOGGER.warning("Last request was sent twice without success")
                             result_code = "failed"
                     if result_code == "113":  # Error: vin (https://github.com/andreadegiovine/homeassistant-stellantis-vehicles/issues/388)
+                        # Without this line a command refused straight away left
+                        # nothing in the log but its "Failed" status.
+                        _LOGGER.warning("Command %s was refused by the platform with code 113: %s", data.get("correlation_id"), data.get("reason"))
                         result_code = "failed"
                     # wait=False: fire-and-forget so the paho network thread isn't
                     # blocked (the results aren't used here anyway).

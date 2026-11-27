@@ -18,6 +18,7 @@ does and what was measured on a real car.
 | Write several program slots in one command | batch writes, and the override that stops two quick writes racing each other |
 | Document what the vehicle actually does | the measured behaviour |
 | Retry the automatic clear with a backoff | backoff and fresh data only for the automatic clear, an override that follows its command, no resend into a running session, one notification per command |
+| Clear only after the last slot, no stale resends | the automatic clear waits for the last slot of the day and then clears all four, a timeout reported more than 5 minutes late is not resent, a write that never gets a final status is notified |
 
 ## Files this fork touches
 
@@ -28,7 +29,7 @@ Changed, so upstream edits to these can conflict:
 - `custom_components/stellantis_vehicles/base.py`
 - `custom_components/stellantis_vehicles/button.py`
 - `custom_components/stellantis_vehicles/const.py`
-- `custom_components/stellantis_vehicles/stellantis.py` (`hass_notify` and the result-code branch of `_on_mqtt_message`)
+- `custom_components/stellantis_vehicles/stellantis.py` (`hass_notify` and the result-code branch of `_on_mqtt_message`, including a log line for code 113)
 - `custom_components/stellantis_vehicles/switch.py`
 - `custom_components/stellantis_vehicles/text.py`
 - `custom_components/stellantis_vehicles/time.py`
@@ -53,6 +54,7 @@ Added, so they never conflict:
 - `tests_fork/test_program_entities.py`
 - `tests_fork/test_programs_payload.py`
 - `tests_fork/test_service.py`
+- `tests_fork/test_stale_resend.py`
 - `tools/sync-upstream.sh`
 
 The heaviest conflict risk is `custom_components/stellantis_vehicles/base.py`,
@@ -80,9 +82,10 @@ After pushing, Redownload in HACS and restart Home Assistant.
 
 ## Checking it still works
 
-`./tests_fork/run_all.sh` runs eight offline suites covering the payload, the entities,
+`./tests_fork/run_all.sh` runs nine offline suites covering the payload, the entities,
 the service, the clear button, the automatic clearing, the batch write, the
-resend after a timeout, and the backoff and notifications of failed commands. They
+resend after a timeout, the backoff and notifications of failed commands, and
+late timeouts and writes that are never confirmed. They
 need no Home Assistant install: `tests_fork/stub.py` fabricates the modules the code
 imports. Run them after every merge.
 

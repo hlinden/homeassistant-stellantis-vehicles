@@ -47,6 +47,8 @@ from .const import (
     PRECONDITIONING_AUTO_CLEAR_BACKOFF,
     PRECONDITIONING_AUTO_CLEAR_NOTIFY_AFTER,
     COMMAND_RETRY_DELAY,
+    COMMAND_RETRY_MAX_AGE,
+    COMMAND_STATUS_UNCONFIRMED,
     COMMAND_STATUS_SUCCESS,
     COMMAND_STATUS_NOTIFY
 )
@@ -156,6 +158,7 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
         """ Update vehicle data from Stellantis. """
         _LOGGER.debug("Coordinator config: %s", self._config)
         self._apply_refresh_interval_override()
+        self._check_unconfirmed_commands()
 
         new_data = await self._fetch_new_data()
         if not new_data:
@@ -500,6 +503,14 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
 
     def get_spent_program_slots(self, data = None, use_override = True):
         """ Slots set for today whose time has already passed. """
+        return self._today_program_slots(data, use_override, spent = True)
+
+    def get_pending_program_slots(self, data = None, use_override = True):
+        """ Slots set for today whose time has not passed yet. """
+        return self._today_program_slots(data, use_override, spent = False)
+
+    def _today_program_slots(self, data, use_override, spent):
+        """ Enabled slots set for today, those whose time has passed or those still to come. """
         now = get_datetime()
         programs = self.get_programs(data, use_override)
         result = []
@@ -508,7 +519,7 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
             program_time = preconditioning_program_time(program)
             if not program["on"] or program_time is None or not program["day"][now.weekday()]:
                 continue
-            if (program_time.hour, program_time.minute) <= (now.hour, now.minute):
+            if ((program_time.hour, program_time.minute) <= (now.hour, now.minute)) == spent:
                 result.append(slot)
         return result
 
@@ -601,6 +612,15 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
             # Decided before the retry below is taken: a timeout that is about
             # to be resent has not failed yet.
             will_resend = update == "300" and "retry" in command
+            if will_resend:
+                age = (get_datetime() - command["sent_at"]).total_seconds()
+                if age > COMMAND_RETRY_MAX_AGE:
+                    # The platform reported the timeout long after the command
+                    # was sent. Its payload is stale by now: resending it wrote
+                    # programs from the day before.
+                    command.pop("retry")
+                    will_resend = False
+                    _LOGGER.warning("Command '%s' to vehicle '%s' timed out %s minutes after it was sent, it is not sent again because its payload is out of date", name, self._vehicle["vin"], int(age // 60))
             if update == "not_compatible":
                 if name not in self._disabled_commands:
                     self._disabled_commands.append(name)
@@ -618,12 +638,62 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
             notify_code = result_code if result_code is not None else update
             if update in COMMAND_STATUS_SUCCESS:
                 self._dismiss_notification(self._command_notification_id(name))
-            elif notify_code in COMMAND_STATUS_NOTIFY and not will_resend and not command.get("internal"):
+            elif notify_code in COMMAND_STATUS_NOTIFY and not will_resend and not command.get("internal") and not self._unconfirmed_reported(action_id):
                 # Internal commands retry by themselves and report when they give up.
+                # A command already reported as unconfirmed is not reported twice
+                # when its timeout turns up late.
                 self._notify_command_failed(name, update)
             if self._auto_clear_action_id is not None:
                 self._settle_auto_clear()
         self.async_update_listeners()
+
+    def _watch_unconfirmed(self, action_id):
+        """ Report action_id if it never gets a final status, see _check_unconfirmed_commands. """
+        command = self._commands_history.get(action_id)
+        if command is not None:
+            command["watch"] = True
+
+    def _check_unconfirmed_commands(self):
+        """ Report watched commands that went quiet without a final status.
+
+        A program write the platform accepted and then never reported on again
+        would otherwise only show in the program entities falling back, and the
+        user would not learn that the programmed preconditioning will not
+        happen. Runs on every update, whether or not the vehicle sent anything.
+        """
+        for action_id, command in list(self._commands_history.items()):
+            if not isinstance(command, dict) or not command.get("watch"):
+                continue
+            outcome = self._command_outcome(action_id)
+            if outcome == "in_progress":
+                continue
+            command.pop("watch")
+            final = self._final_command(action_id)
+            last = final["updates"][-1]["info"] if final and final["updates"] else None
+            if outcome == "complete" or final is None or not (last is None or last in COMMAND_STATUS_STILL_IN_PROGRESS):
+                # Completed, or its final status was reported when it came in.
+                continue
+            _LOGGER.warning("Command '%s' to vehicle '%s' was never confirmed, the vehicle may not have received it", command["name"], self._vehicle["vin"])
+            final["updates"].append({"info": COMMAND_STATUS_UNCONFIRMED, "date": get_datetime()})
+            for chained in self._command_chain(action_id):
+                chained["unconfirmed_reported"] = True
+            if not command.get("internal"):
+                self._notify_command_failed(command["name"], COMMAND_STATUS_UNCONFIRMED, "program_unconfirmed")
+            self.async_update_listeners()
+
+    def _command_chain(self, action_id):
+        """ The command for action_id and its resends, in order. """
+        chain = []
+        command = self._commands_history.get(action_id)
+        while command is not None and command not in chain:
+            chain.append(command)
+            command = self._commands_history.get(command.get("resent_as"))
+        return chain
+
+    def _unconfirmed_reported(self, action_id):
+        """ Whether action_id was already reported as never confirmed. """
+        command = self._commands_history.get(action_id)
+        return bool(command and command.get("unconfirmed_reported"))
 
     def _command_notification_id(self, name):
         """ One notification per vehicle and command, replaced rather than stacked. """
@@ -640,11 +710,11 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("Could not look up the device name of vehicle '%s'", self._vehicle["vin"])
         return self._vehicle["vin"]
 
-    def _notify_command_failed(self, name, status):
+    def _notify_command_failed(self, name, status, translation_key = "command_error"):
         """ Tell the user that command name finally failed with status. """
         label = self.get_translation(f"component.stellantis_vehicles.entity.sensor.command_status.state.{status}", status)
         details = f"{self._vehicle_display_name()}: {name}: {label}"
-        self._stellantis.do_async(self._stellantis.hass_notify("command_error", self._command_notification_id(name), details), wait=False)
+        self._stellantis.do_async(self._stellantis.hass_notify(translation_key, self._command_notification_id(name), details), wait=False)
 
     def _dismiss_notification(self, notification_id):
         """ Dismiss a notification this coordinator created, if it is there. """
@@ -895,6 +965,7 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
             programs[f"program{slot}"] = {"day": day, "hour": hour, "minute": minute, "on": int(on)}
         action_id = await self.send_command(button_name, PRECONDITIONING_SERVICE, {"asap": PRECONDITIONING_PROGRAM_ASAP, "programs": programs}, True)
         self._set_programs_override(programs, action_id)
+        self._watch_unconfirmed(action_id)
         # New programs: earlier failed clears say nothing about clearing these.
         self._reset_auto_clear()
 
@@ -926,6 +997,9 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
             }
         action_id = await self.send_command(button_name, PRECONDITIONING_SERVICE, {"asap": PRECONDITIONING_PROGRAM_ASAP, "programs": programs}, not internal, internal)
         self._set_programs_override(programs, action_id)
+        if not internal:
+            # The automatic clear reports its own failures, see _settle_auto_clear.
+            self._watch_unconfirmed(action_id)
         return action_id
 
     async def send_abrp_data(self, new_data: dict[str, Any]) -> None:
@@ -995,7 +1069,7 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
         await self._fetch_last_trip_on_engine_stop(new_data)
 
     async def _auto_clear_preconditioning_programs(self, new_data: dict[str, Any]) -> None:
-        """ Clear spent preconditioning program slots, when the switch for it is on.
+        """ Clear the preconditioning programs once today's last slot is spent, when the switch for it is on.
 
         Runs only on an update that brought fresh vehicle data (see
         _async_update_data), so an asleep vehicle is not sent anything. After a
@@ -1022,17 +1096,30 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
             # The vehicle has just been seen awake: try now, whatever failed before.
             self._auto_clear_next_at = None
         if not self.get_preconditioning_programs_are_set(new_data):
+            # what was last sent, a clear, has not been reported back yet
             return
-        # A slot is spent once its time has passed, whether or not the vehicle
-        # ran for it: it has had its turn and would otherwise fire again on
-        # the same weekday next week. Clearing only the spent ones leaves a
-        # later slot alone, which is how a pair covering a longer period works.
-        slots = PRECONDITIONING_PROGRAM_SLOTS if started_moving else self.get_spent_program_slots(new_data)
-        if not slots or not (run_ended or started_moving or not is_running):
+        if self.programs_unconfirmed:
+            # A write the vehicle has not reported yet. The clear would be built
+            # from it and wipe it, so wait until the vehicle data shows it.
             return
+        if not started_moving:
+            if is_running:
+                return
+            # A slot is spent once its time has passed, whether or not the
+            # vehicle ran for it: it has had its turn and would otherwise fire
+            # again on the same weekday next week. But nothing is cleared while
+            # another slot is still to come today: the slots of a group follow
+            # each other, and a clear sent when one ends kept the vehicle from
+            # starting the next one in every run measured (24 to 26 November
+            # 2026). Only today's slots count, so a slot left over for another
+            # weekday cannot hold the clear back.
+            if self.get_pending_program_slots(new_data, use_override = False):
+                return
+        # The whole group in one command, any other slots with it.
+        slots = PRECONDITIONING_PROGRAM_SLOTS
         if self._auto_clear_next_at is not None and get_datetime() < self._auto_clear_next_at:
             return
-        reason = "preconditioning stopped" if run_ended else ("the vehicle started moving" if started_moving else "their time has passed")
+        reason = "preconditioning stopped" if run_ended else ("the vehicle started moving" if started_moving else "the last slot for today has passed")
         _LOGGER.debug("Clearing preconditioning program slots %s of vehicle '%s', %s (failed attempts so far: %s)", slots, self._vehicle["vin"], reason, self._auto_clear_failures)
         # Not the button's name: the command history has to show whether a
         # clear came from a press or from here.

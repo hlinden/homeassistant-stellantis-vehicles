@@ -21,9 +21,9 @@ sys.modules["stellantis_vehicles"] = pkg
 
 base = importlib.import_module("stellantis_vehicles.base")
 
-# Wednesday 18 Nov 2026, the four slots of the real run
+# Wednesday 18 Nov 2026, the four slots of the real run, just after the last one
 tz = datetime.now().astimezone().tzinfo
-NOW = [datetime(2026, 11, 18, 15, 31, 30, tzinfo=tz)]
+NOW = [datetime(2026, 11, 18, 16, 16, 30, tzinfo=tz)]
 base.get_datetime = lambda: NOW[0]
 def advance(seconds):
     NOW[0] = NOW[0] + timedelta(seconds=seconds)
@@ -98,14 +98,14 @@ def shown_on(c):
     return [bool(c.get_programs()[f"program{n}"]["on"]) for n in (1, 2, 3, 4)]
 
 async def main():
-    # --- the real run's slot 1 clear, now with backoff -------------------
+    # --- the real run's clear, now with backoff ---------------------------
     c = C()
     st = c._stellantis
     await update(c, car())
-    assert len(st.sent) == 1, "the spent slot is cleared"
+    assert len(st.sent) == 1, "the spent group is cleared"
     cmd = c._commands_history["a1"]
     assert "retry" not in cmd and cmd.get("internal"), "the automatic clear retries by itself, not with the 30 s resend"
-    assert shown_on(c) == [False, True, True, True]
+    assert shown_on(c) == [False, False, False, False]
     assert c.auto_clear_state["state"] == "sending"
 
     await status(c, "a1", "900")
@@ -117,7 +117,7 @@ async def main():
     await status(c, "a1", "300")
     assert st.later == [], "nothing resent 30 s later"
     assert st.notified == [], "a failed automatic clear is not notified on its own"
-    assert shown_on(c) == [True, True, True, True], "the vehicle still holds slot 1, the switch must say so"
+    assert shown_on(c) == [True, True, True, True], "the vehicle still holds the slots, the switches must say so"
     assert c.auto_clear_state["state"] == "waiting" and c.auto_clear_state["failed_attempts"] == 1
     print("clear timed out      -> no resend, no notification, switch shows the truth, waiting")
 
