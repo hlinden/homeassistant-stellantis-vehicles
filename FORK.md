@@ -20,6 +20,7 @@ does and what was measured on a real car.
 | Retry the automatic clear with a backoff | backoff and fresh data only for the automatic clear, an override that follows its command, no resend into a running session, one notification per command |
 | Clear only after the last slot, no stale resends | the automatic clear waits for the last slot of the day and then clears all four, a timeout reported more than 5 minutes late is not resent, a write that never gets a final status is notified |
 | A start waits for the command in flight | the pending wait lasts 5 minutes after Accepted or Forwarded and ends at any final status, a preconditioning start pressed meanwhile is sent once that command is final, a refused command shows in the command status, `Duplicate` is notified |
+| Look up devices without deprecated registry calls | `services.py` and the notification's vehicle name no longer use `DeviceEntry.config_entries` (gone in HA 2027.10) and `async_get_device` (gone in 2027.8) |
 
 ## Files this fork touches
 
@@ -93,7 +94,7 @@ need no Home Assistant install: `tests_fork/stub.py` fabricates the modules the 
 imports. Run them after every merge.
 
 They do not talk to a car. These need a vehicle and are worth repeating after a
-merge that touches the command path. All but the last were confirmed on
+merge that touches the command path. The first five were confirmed on
 24 August 2026:
 
 1. the entities read back the programs the car holds, confirmed
@@ -103,6 +104,12 @@ merge that touches the command path. All but the last were confirmed on
    a second apart do not, which is why the batch exists
 5. the clear button empties all four, confirmed
 6. driving off clears the slots by itself, not yet seen
+7. the automatic clear waits for the last slot of a group and then clears all
+   four, not yet seen on a run the vehicle received
+8. a timeout reported long after sending is not resent, confirmed on
+   29 November 2026 (a write's timeout came 752 minutes late)
+9. a write that never gets a final status is booked as `Not confirmed` and
+   notified once, confirmed on 28 November 2026
 
 The fork's suites live in `tests_fork/`, not `tests/`: upstream's CI runs `pytest`
 over `tests/`, and `stub.py` replaces the `homeassistant` modules for the whole
@@ -124,6 +131,9 @@ upstream refactor that git merged without a conflict:
   upstream's `pending_action`: a final status ends it, Accepted and Forwarded
   keep it for 5 minutes
 - `stellantis.do_async` takes `wait` as a keyword
+- `services.py` reads a device's `config_entry_id` and falls back to
+  `config_entries` on HA before 2026.x; `_vehicle_display_name` lists the
+  entry's devices with `async_entries_for_config_entry`
 
 ## Known unknowns
 

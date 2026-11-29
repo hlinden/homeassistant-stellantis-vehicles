@@ -41,9 +41,17 @@ class Device:
     identifiers = {("stellantis_vehicles", "VIN1", "Electric")}
     config_entries = ["entry1"]
 
+# HA from 2026.x on: one config entry per device, config_entries deprecated
+class NewDevice:
+    identifiers = {("stellantis_vehicles", "VIN1", "Electric")}
+    config_entry_id = "entry1"
+    @property
+    def config_entries(self):
+        raise AssertionError("deprecated, must not be read when config_entry_id exists")
+
 class Registry:
     def async_get(self, device_id):
-        return Device() if device_id == "dev1" else None
+        return Device() if device_id == "dev1" else NewDevice() if device_id == "dev2" else None
 
 class Services:
     def __init__(self): self.registered = {}
@@ -85,6 +93,11 @@ assert coordinator.sent[-1][2]["programs"]["program2"] == {"day":[0,1,0,1,0,0,0]
 asyncio.run(handler(Call({"device_id": ["dev1"], "slot": 2, "enabled": False})))
 print("partial call:", coordinator.sent[-1][2]["programs"]["program2"])
 assert coordinator.sent[-1][2]["programs"]["program2"] == {"day":[0,1,0,1,0,0,0],"hour":6,"minute":30,"on":0}
+
+# the same on a newer HA, through config_entry_id
+asyncio.run(handler(Call({"device_id": ["dev2"], "slot": 2, "enabled": True})))
+print("new registry:", coordinator.sent[-1][2]["programs"]["program2"]["on"])
+assert coordinator.sent[-1][2]["programs"]["program2"]["on"] == 1
 
 # unknown device
 try:

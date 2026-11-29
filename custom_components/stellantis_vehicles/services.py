@@ -51,7 +51,10 @@ def get_coordinators(hass: HomeAssistant, device_ids):
             for identifier in device.identifiers:
                 if identifier[0] != DOMAIN:
                     continue
-                for entry_id in device.config_entries:
+                # config_entry_id from HA 2026.x on, config_entries (deprecated,
+                # gone in 2027.10) before that
+                entry_id = getattr(device, "config_entry_id", None)
+                for entry_id in [entry_id] if entry_id else device.config_entries:
                     entry = hass.config_entries.async_get_entry(entry_id)
                     # runtime_data is None while an entry is not (or no longer) loaded
                     stellantis = entry.runtime_data if entry and entry.domain == DOMAIN else None

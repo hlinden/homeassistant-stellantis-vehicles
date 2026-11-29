@@ -734,9 +734,12 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
     def _vehicle_display_name(self):
         """ The device name the user gave the vehicle, or its VIN. """
         try:
-            device = dr.async_get(self._hass).async_get_device(identifiers={(DOMAIN, self._vehicle["vin"], self._vehicle["type"])})
-            if device and (device.name_by_user or device.name):
-                return device.name_by_user or device.name
+            # Not registry.async_get_device: deprecated (HA 2027.8), and its
+            # replacement is missing from the oldest HA this supports.
+            identifier = (DOMAIN, self._vehicle["vin"], self._vehicle["type"])
+            for device in dr.async_entries_for_config_entry(dr.async_get(self._hass), self.config_entry.entry_id):
+                if identifier in device.identifiers and (device.name_by_user or device.name):
+                    return device.name_by_user or device.name
         except Exception:
             _LOGGER.debug("Could not look up the device name of vehicle '%s'", self._vehicle["vin"])
         return self._vehicle["vin"]
