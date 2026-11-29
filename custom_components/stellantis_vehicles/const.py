@@ -211,6 +211,26 @@ COMMAND_STATUS_SUCCESS = ("0", "1")
 # dropped before the vehicle's actual response could arrive).
 PENDING_ACTION_TIMEOUT = 60
 
+# The same, once the platform has answered Accepted or Forwarded. The vehicle
+# can take minutes from there: a clear was Accepted and only Forwarded two
+# minutes later, and a start sent in between was answered "Duplicate"
+# (measured 27 November 2026). A final status ends the wait at once.
+PENDING_ACTION_IN_PROGRESS_TIMEOUT = 300
+
+# A preconditioning start pressed while another command is in flight waits for
+# it rather than being refused, and is dropped if that takes longer than this.
+PRECONDITIONING_QUEUED_START_MAX_WAIT = 900
+
+# Seconds between checks whether a queued start can go out, while nothing
+# else (a status of the command it waits for, an update) gets there first.
+PRECONDITIONING_QUEUED_START_CHECK = 30
+
+# Command-status entries for commands that never went out: one refused because
+# another command was still pending, one queued behind it, one dropped.
+COMMAND_STATUS_REFUSED_PENDING = "refused_pending"
+COMMAND_STATUS_QUEUED = "queued"
+COMMAND_STATUS_QUEUE_DROPPED = "queue_dropped"
+
 # Backoff schedule (seconds) for the MQTT token refresh after a transient
 # Stellantis backend failure. Capped at the last step so a prolonged outage is
 # retried every ~15 min instead of once a minute.
@@ -271,8 +291,10 @@ PRECONDITIONING_AUTO_CLEAR_BACKOFF = (300, 900, 1800)
 # failures are not reported: the next attempt is already scheduled.
 PRECONDITIONING_AUTO_CLEAR_NOTIFY_AFTER = 4
 
-# result codes that end a command unsuccessfully and are reported to the user
-COMMAND_STATUS_NOTIFY = ("300", "500", "not_compatible", "failed")
+# result codes that end a command unsuccessfully and are reported to the user.
+# "502" (Duplicate) is the vehicle refusing a command because it is still busy
+# with another one: the command does nothing.
+COMMAND_STATUS_NOTIFY = ("300", "500", "502", "not_compatible", "failed")
 
 SERVICE_SET_PRECONDITIONING_PROGRAM = "set_preconditioning_program"
 

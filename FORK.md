@@ -19,6 +19,7 @@ does and what was measured on a real car.
 | Document what the vehicle actually does | the measured behaviour |
 | Retry the automatic clear with a backoff | backoff and fresh data only for the automatic clear, an override that follows its command, no resend into a running session, one notification per command |
 | Clear only after the last slot, no stale resends | the automatic clear waits for the last slot of the day and then clears all four, a timeout reported more than 5 minutes late is not resent, a write that never gets a final status is notified |
+| A start waits for the command in flight | the pending wait lasts 5 minutes after Accepted or Forwarded and ends at any final status, a preconditioning start pressed meanwhile is sent once that command is final, a refused command shows in the command status, `Duplicate` is notified |
 
 ## Files this fork touches
 
@@ -55,6 +56,7 @@ Added, so they never conflict:
 - `tests_fork/test_programs_payload.py`
 - `tests_fork/test_service.py`
 - `tests_fork/test_stale_resend.py`
+- `tests_fork/test_start_during_pending.py`
 - `tools/sync-upstream.sh`
 
 The heaviest conflict risk is `custom_components/stellantis_vehicles/base.py`,
@@ -82,10 +84,11 @@ After pushing, Redownload in HACS and restart Home Assistant.
 
 ## Checking it still works
 
-`./tests_fork/run_all.sh` runs nine offline suites covering the payload, the entities,
+`./tests_fork/run_all.sh` runs ten offline suites covering the payload, the entities,
 the service, the clear button, the automatic clearing, the batch write, the
 resend after a timeout, the backoff and notifications of failed commands, and
-late timeouts and writes that are never confirmed. They
+late timeouts and writes that are never confirmed, and a start pressed while
+another command is in flight. They
 need no Home Assistant install: `tests_fork/stub.py` fabricates the modules the code
 imports. Run them after every merge.
 
@@ -117,7 +120,9 @@ upstream refactor that git merged without a conflict:
   the `new_data` passed to `after_async_update_data`, since `self.data` still
   holds the previous cycle there. The automatic clear must use `new_data`
 - `send_command` refuses a command while another one is pending. The automatic
-  clear catches that and tries again on the next update
+  clear catches that and tries again on the next update. The fork changes
+  upstream's `pending_action`: a final status ends it, Accepted and Forwarded
+  keep it for 5 minutes
 - `stellantis.do_async` takes `wait` as a keyword
 
 ## Known unknowns

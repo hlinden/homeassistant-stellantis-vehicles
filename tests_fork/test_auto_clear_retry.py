@@ -68,6 +68,7 @@ class C(base.StellantisVehicleCoordinator):
         self._dropped_programs = set()
         self._commands_history = {}
         self._pending_action_id = None
+        self._queued_start = None
         self._disabled_commands = []
         self._programs_override = None; self._programs_override_at = None; self._programs_override_action_id = None
         self._auto_clear_action_id = None; self._auto_clear_failures = 0; self._auto_clear_next_at = None; self._auto_clear_last_status = None
