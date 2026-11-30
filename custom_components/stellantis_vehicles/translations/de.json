@@ -142,6 +142,19 @@
       "battery_residual": {
         "name": "Batterierestwert"
       },
+      "activity": {
+        "name": "Aktivität",
+        "state": {
+          "idle": "Nichts zu tun",
+          "waking": "Fahrzeug wird geweckt",
+          "sending": "Befehl wird gesendet",
+          "waiting": "Wartet aufs Senden",
+          "preconditioning": "Vorklimatisierung läuft",
+          "unreachable": "Fahrzeug nicht erreichbar",
+          "failed": "Befehl fehlgeschlagen",
+          "programmed": "Programm eingestellt"
+        }
+      },
       "command_status": {
         "name": "Befehlsstatus",
         "state": {

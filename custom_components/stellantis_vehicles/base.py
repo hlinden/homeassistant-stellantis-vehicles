@@ -60,7 +60,10 @@ from .const import (
     COMMAND_STATUS_LANDED,
     COMMAND_LANDED_WINDOW,
     PRECONDITIONING_WAKEUP_DATA_AGE,
-    PRECONDITIONING_WAKEUP_ATTEMPTS
+    PRECONDITIONING_WAKEUP_ATTEMPTS,
+    ACTIVITY_RESULT_KEEP,
+    ACTIVITY_STEPS_WINDOW,
+    ACTIVITY_STEPS_MAX
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -134,6 +137,8 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
         # when one last went through, see _vehicle_asleep
         self._wakeup = None
         self._woken_at = None
+        # When waking the vehicle last failed for good, see activity
+        self._unreachable_at = None
 
     @property
     def supported_features(self) -> dict[str, dict[str, Any]] | None:
@@ -782,6 +787,101 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
             if self._programs_landed(command, data):
                 self._book_landed(command)
 
+    @property
+    def activity(self):
+        """ What the integration is doing with the vehicle right now, for the activity sensor.
+
+        Returns (state, attributes). States, most pressing first: "waking"
+        (a WakeUp is on its way), "sending" (a command is on its way),
+        "waiting" (commands queued), "preconditioning" (a session runs),
+        "unreachable" (waking failed, for ACTIVITY_RESULT_KEEP), "failed" (a
+        command finally failed, as long), "programmed" (an enabled program
+        is still to come), "idle". The attribute "steps" lists the command
+        history of the last ACTIVITY_STEPS_WINDOW, newest first, with the
+        raw status code so that a dashboard can word it.
+        """
+        now = get_datetime()
+        attributes = {"steps": self._activity_steps(now)}
+        pending = self._commands_history.get(self._pending_action_id) if self.pending_action else None
+        if pending is None:
+            pending = next((command for command in self._commands_history.values() if isinstance(command, dict) and command.get("resend_pending")), None)
+        if self._command_queue:
+            attributes["waiting"] = [queued["name"] for queued in self._command_queue]
+        if pending is not None:
+            last = pending["updates"][-1]["info"] if pending["updates"] else None
+            attributes["command"] = pending["name"]
+            attributes["status"] = last
+            if pending.get("service") == "/VehCharge/state":
+                attributes["attempt"] = self._wakeup["attempts"] if self._wakeup else 1
+                attributes["attempts_max"] = PRECONDITIONING_WAKEUP_ATTEMPTS if self._wakeup else 1
+                return "waking", attributes
+            return "sending", attributes
+        if self._command_queue:
+            return "waiting", attributes
+        if self.preconditioning_is_running:
+            return "preconditioning", attributes
+        if self._unreachable_at is not None and (now - self._unreachable_at).total_seconds() < ACTIVITY_RESULT_KEEP:
+            return "unreachable", attributes
+        failed = self._recent_failure(now)
+        if failed is not None:
+            attributes["command"], attributes["status"] = failed
+            return "failed", attributes
+        next_program = self._next_program_time(now)
+        if next_program is not None:
+            attributes["next_program"] = next_program.isoformat()
+            return "programmed", attributes
+        return "idle", attributes
+
+    def _activity_steps(self, now):
+        """ The command history of the last ACTIVITY_STEPS_WINDOW, newest first. """
+        steps = []
+        for command in self._commands_history.values():
+            if not isinstance(command, dict):
+                continue
+            for update in command["updates"]:
+                if (now - update["date"]).total_seconds() <= ACTIVITY_STEPS_WINDOW:
+                    status = update["info"]
+                    label = self.get_translation(f"component.stellantis_vehicles.entity.sensor.command_status.state.{status}", status)
+                    steps.append((update["date"], len(steps), {"time": update["date"].isoformat(), "command": command["name"], "status": status, "label": label}))
+        # Same time: the one booked later first.
+        steps.sort(key = lambda step: (step[0], step[1]), reverse = True)
+        return [step for _, _, step in steps[:ACTIVITY_STEPS_MAX]]
+
+    def _recent_failure(self, now):
+        """ (name, status) of the newest command if it finally failed within ACTIVITY_RESULT_KEEP. """
+        newest = None
+        for command in self._commands_history.values():
+            if not isinstance(command, dict) or not command["updates"] or command.get("internal"):
+                continue
+            update = command["updates"][-1]
+            if newest is None or update["date"] > newest[0]:
+                newest = (update["date"], command["name"], update["info"], command)
+        if newest is None or (now - newest[0]).total_seconds() >= ACTIVITY_RESULT_KEEP:
+            return None
+        date, name, status, command = newest
+        if command.get("landed") or command.get("resend_pending") or command.get("resent_as"):
+            return None
+        if status in COMMAND_STATUS_NOTIFY or status in (COMMAND_STATUS_UNCONFIRMED, COMMAND_STATUS_QUEUE_DROPPED, COMMAND_STATUS_REFUSED_PENDING):
+            return name, status
+        return None
+
+    def _next_program_time(self, now):
+        """ When the next enabled program is due, within a week, or None. """
+        best = None
+        for program in self.get_programs().values():
+            program_time = preconditioning_program_time(program)
+            if not program["on"] or program_time is None:
+                continue
+            for days_ahead in range(8):
+                day = now + timedelta(days = days_ahead)
+                if not program["day"][day.weekday()]:
+                    continue
+                due = day.replace(hour = program_time.hour, minute = program_time.minute, second = 0, microsecond = 0)
+                if due > now:
+                    best = due if best is None or due < best else best
+                    break
+        return best
+
     def _command_chain(self, action_id):
         """ The command for action_id and its resends, in order. """
         chain = []
@@ -1109,6 +1209,7 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
                 self._wakeup = None
                 self._woken_at = get_datetime()
                 self._dismiss_notification(self._command_notification_id("vehicle_unreachable"))
+                self._unreachable_at = None
                 return True
             if self._wakeup["attempts"] >= PRECONDITIONING_WAKEUP_ATTEMPTS:
                 attempts = self._wakeup["attempts"]
@@ -1118,6 +1219,8 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
                 for name in names:
                     self._add_history_note(name, COMMAND_STATUS_QUEUE_DROPPED)
                 self._command_queue = []
+                self._unreachable_at = get_datetime()
+                self.async_update_listeners()
                 details = f"{self._vehicle_display_name()}: {', '.join(names)} ({attempts}x WakeUp: {self.get_translation(f'component.stellantis_vehicles.entity.sensor.command_status.state.{last}', last)})"
                 self._stellantis.do_async(self._stellantis.hass_notify("vehicle_unreachable", self._command_notification_id("vehicle_unreachable"), details), wait=False)
                 return False
@@ -1137,6 +1240,7 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
             action_id = None
         _LOGGER.info("Vehicle '%s' is asleep, WakeUp %s of %s before the waiting commands", self._vehicle["vin"], attempts, PRECONDITIONING_WAKEUP_ATTEMPTS)
         self._wakeup = {"attempts": attempts, "action_id": action_id}
+        self.async_update_listeners()
         if action_id is None and attempts < PRECONDITIONING_WAKEUP_ATTEMPTS:
             return await self._wake_before_queue()
         return False

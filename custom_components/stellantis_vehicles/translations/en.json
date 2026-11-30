@@ -144,6 +144,19 @@
       "battery_residual": {
         "name": "Battery residual"
       },
+      "activity": {
+        "name": "Activity",
+        "state": {
+          "idle": "Nothing to do",
+          "waking": "Waking the vehicle",
+          "sending": "Sending a command",
+          "waiting": "Waiting to send",
+          "preconditioning": "Preconditioning",
+          "unreachable": "Vehicle not reachable",
+          "failed": "Command failed",
+          "programmed": "Program set"
+        }
+      },
       "command_status": {
         "name": "Command status",
         "state": {

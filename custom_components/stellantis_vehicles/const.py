@@ -238,6 +238,13 @@ PRECONDITIONING_WAKEUP_DATA_AGE = 300
 # them have failed.
 PRECONDITIONING_WAKEUP_ATTEMPTS = 3
 
+# The activity sensor (see StellantisVehicleCoordinator.activity): how long a
+# failure or an unreachable vehicle stays its state, and how far back its
+# list of steps goes.
+ACTIVITY_RESULT_KEEP = 1800
+ACTIVITY_STEPS_WINDOW = 3600
+ACTIVITY_STEPS_MAX = 12
+
 # Command-status entries for commands that never went out: one refused because
 # another command was still pending, one queued behind it, one dropped.
 COMMAND_STATUS_REFUSED_PENDING = "refused_pending"

@@ -3,12 +3,12 @@ from time import ( strftime, gmtime )
 from copy import deepcopy
 
 from homeassistant.core import HomeAssistant
-from homeassistant.components.sensor import SensorEntityDescription
+from homeassistant.components.sensor import SensorEntityDescription, SensorEntity
 from homeassistant.const import ( UnitOfLength, UnitOfSpeed, UnitOfEnergy, UnitOfVolume, UnitOfPower, PERCENTAGE )
 from homeassistant.components.sensor.const import ( SensorDeviceClass )
 from homeassistant.const import EntityCategory
 
-from .base import ( StellantisBaseSensor, StellantisRestoreSensor )
+from .base import ( StellantisBaseEntity, StellantisBaseSensor, StellantisRestoreSensor )
 from .utils import ( get_datetime, sort_dict )
 
 from .const import (
@@ -80,6 +80,15 @@ async def async_setup_entry(hass:HomeAssistant, entry, async_add_entities) -> No
             )
             entities.extend([StellantisCommandStatusSensor(coordinator, description)])
 
+            description = SensorEntityDescription(
+                name = "activity",
+                key = "activity",
+                translation_key = "activity",
+                icon = "mdi:car-clock",
+                device_class = SensorDeviceClass.ENUM
+            )
+            entities.extend([StellantisActivitySensor(coordinator, description)])
+
         description = SensorEntityDescription(
             name = "last_trip",
             key = "last_trip",
@@ -113,6 +122,19 @@ class StellantisCommandStatusSensor(StellantisRestoreSensor):
         command_history = self._coordinator.command_history
         if command_history:
             self._attr_native_value = command_history[next(iter(command_history))]
+
+class StellantisActivitySensor(StellantisBaseEntity, SensorEntity):
+    """ What the integration is doing with the vehicle right now, see the coordinator's activity. """
+    _attr_options = ["idle", "waking", "sending", "waiting", "preconditioning", "unreachable", "failed", "programmed"]
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self.coordinator_update()
+
+    def coordinator_update(self):
+        state, attributes = self._coordinator.activity
+        self._attr_native_value = state
+        self._attr_extra_state_attributes = attributes
 
 class StellantisLastTripSensor(StellantisRestoreSensor):
     def coordinator_update(self):

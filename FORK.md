@@ -23,6 +23,7 @@ does and what was measured on a real car.
 | Look up devices without deprecated registry calls | `services.py` and the notification's vehicle name no longer use `DeviceEntry.config_entries` (gone in HA 2027.10) and `async_get_device` (gone in 2027.8) |
 | Queue program writes, trust the vehicle data | program writes and the clear button wait for a command in flight like the start, a write or clear whose programs the vehicle reports counts as done despite a late Timeout |
 | Wake a sleeping car first | a preconditioning command pressed while the vehicle data is more than 5 minutes old is preceded by up to three WakeUps, sent after the first that completes, and not sent at all if none does, with one notification |
+| An activity sensor | `sensor.<vehicle>_activity`: waking, sending, waiting, preconditioning, unreachable, failed, programmed or idle, with the steps of the last hour as an attribute, for a status line on a dashboard |
 
 ## Files this fork touches
 
@@ -36,6 +37,7 @@ Changed, so upstream edits to these can conflict:
 - `custom_components/stellantis_vehicles/stellantis.py` (`hass_notify` and the result-code branch of `_on_mqtt_message`, including a log line for code 113)
 - `custom_components/stellantis_vehicles/switch.py`
 - `custom_components/stellantis_vehicles/text.py`
+- `custom_components/stellantis_vehicles/sensor.py`
 - `custom_components/stellantis_vehicles/time.py`
 - `custom_components/stellantis_vehicles/translations/en.json`
 - `custom_components/stellantis_vehicles/translations/de.json`
@@ -50,6 +52,7 @@ Added, so they never conflict:
 - `docs/preconditioning.md`
 - `tests_fork/run_all.sh`
 - `tests_fork/stub.py`
+- `tests_fork/test_activity.py`
 - `tests_fork/test_auto_clear.py`
 - `tests_fork/test_auto_clear_retry.py`
 - `tests_fork/test_batch_write.py`
@@ -88,12 +91,12 @@ After pushing, Redownload in HACS and restart Home Assistant.
 
 ## Checking it still works
 
-`./tests_fork/run_all.sh` runs eleven offline suites covering the payload, the entities,
+`./tests_fork/run_all.sh` runs twelve offline suites covering the payload, the entities,
 the service, the clear button, the automatic clearing, the batch write, the
 resend after a timeout, the backoff and notifications of failed commands, and
 late timeouts and writes that are never confirmed, a start pressed while
 another command is in flight, program writes queued behind a wakeup, the
-wakeups sent ahead of a command to a sleeping vehicle, and writes the vehicle reports despite a failed status. They
+wakeups sent ahead of a command to a sleeping vehicle, writes the vehicle reports despite a failed status, and the activity sensor. They
 need no Home Assistant install: `tests_fork/stub.py` fabricates the modules the code
 imports. Run them after every merge.
 
