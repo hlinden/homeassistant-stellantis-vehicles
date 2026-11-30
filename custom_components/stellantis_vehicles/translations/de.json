@@ -151,6 +151,7 @@
           "refused_pending": "Nicht gesendet - anderer Befehl läuft noch",
           "queued": "Wartet auf den vorigen Befehl",
           "queue_dropped": "Nicht gesendet - voriger Befehl dauerte zu lange oder wurde gestoppt",
+          "landed": "Erledigt - Fahrzeug meldet die Programme",
           "doors_state_unlocked": "Alle Türen entriegelt",
           "doors_state_locked": "Alle Türen verriegelt",
           "doors_discarded_door_open": "Verworfen - Tür offen",

@@ -52,11 +52,13 @@ from .const import (
     COMMAND_STATUS_SUCCESS,
     COMMAND_STATUS_NOTIFY,
     PENDING_ACTION_IN_PROGRESS_TIMEOUT,
-    PRECONDITIONING_QUEUED_START_MAX_WAIT,
-    PRECONDITIONING_QUEUED_START_CHECK,
+    PRECONDITIONING_QUEUE_MAX_WAIT,
+    PRECONDITIONING_QUEUE_CHECK,
     COMMAND_STATUS_REFUSED_PENDING,
     COMMAND_STATUS_QUEUED,
-    COMMAND_STATUS_QUEUE_DROPPED
+    COMMAND_STATUS_QUEUE_DROPPED,
+    COMMAND_STATUS_LANDED,
+    COMMAND_LANDED_WINDOW
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -123,9 +125,9 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
         self._auto_clear_failures = 0
         self._auto_clear_next_at = None
         self._auto_clear_last_status = None
-        # A preconditioning start waiting for the command in flight, see
-        # send_preconditioning_command
-        self._queued_start = None
+        # Preconditioning commands pressed while another command was in
+        # flight, sent in order once it is final, see _queue_command
+        self._command_queue = []
 
     @property
     def supported_features(self) -> dict[str, dict[str, Any]] | None:
@@ -617,6 +619,8 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
             return "failed"
         if command.get("resend_pending"):
             return "in_progress"
+        if command.get("landed"):
+            return "complete"
         last = command["updates"][-1]["info"] if command["updates"] else None
         if last in COMMAND_STATUS_SUCCESS:
             return "complete"
@@ -638,6 +642,16 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
             command = self._commands_history[action_id]
             command["updates"].append({"info": update, "date": get_datetime()})
             name = command["name"]
+            landed = (
+                update not in COMMAND_STATUS_STILL_IN_PROGRESS
+                and update not in COMMAND_STATUS_SUCCESS
+                and update != "not_compatible"
+                and self._programs_landed(command)
+            )
+            if landed:
+                # The vehicle reports the programs: nothing to resend or report.
+                command.pop("retry", None)
+                self._book_landed(command)
             # Decided before the retry below is taken: a timeout that is about
             # to be resent has not failed yet.
             will_resend = update == "300" and "retry" in command
@@ -667,7 +681,7 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
             notify_code = result_code if result_code is not None else update
             if update in COMMAND_STATUS_SUCCESS:
                 self._dismiss_notification(self._command_notification_id(name))
-            elif notify_code in COMMAND_STATUS_NOTIFY and not will_resend and not command.get("internal") and not self._unconfirmed_reported(action_id):
+            elif notify_code in COMMAND_STATUS_NOTIFY and not will_resend and not landed and not command.get("internal") and not self._unconfirmed_reported(action_id):
                 # Internal commands retry by themselves and report when they give up.
                 # A command already reported as unconfirmed is not reported twice
                 # when its timeout turns up late.
@@ -675,8 +689,8 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
             if self._auto_clear_action_id is not None:
                 self._settle_auto_clear()
         self.async_update_listeners()
-        if self._queued_start is not None:
-            await self._send_queued_start()
+        if self._command_queue:
+            await self._send_queued_commands()
 
     def _watch_unconfirmed(self, action_id):
         """ Report action_id if it never gets a final status, see _check_unconfirmed_commands. """
@@ -704,6 +718,10 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
             if outcome == "complete" or final is None or not (last is None or last in COMMAND_STATUS_STILL_IN_PROGRESS):
                 # Completed, or its final status was reported when it came in.
                 continue
+            if self._programs_landed(final):
+                self._book_landed(final)
+                self.async_update_listeners()
+                continue
             _LOGGER.warning("Command '%s' to vehicle '%s' was never confirmed, the vehicle may not have received it", command["name"], self._vehicle["vin"])
             final["updates"].append({"info": COMMAND_STATUS_UNCONFIRMED, "date": get_datetime()})
             for chained in self._command_chain(action_id):
@@ -711,6 +729,52 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
             if not command.get("internal"):
                 self._notify_command_failed(command["name"], COMMAND_STATUS_UNCONFIRMED, "program_unconfirmed")
             self.async_update_listeners()
+
+    def _programs_landed(self, command, data = None):
+        """ Whether the vehicle data shows the programs a program write or clear sent.
+
+        Enabled slots must match exactly, disabled ones must be off. A start
+        is not covered: what it does is a session, not programs.
+        """
+        message = command.get("message") or {}
+        if command.get("service") != PRECONDITIONING_SERVICE or message.get("asap") != PRECONDITIONING_PROGRAM_ASAP:
+            return False
+        if "programs" not in self.get_preconditioning_data(data):
+            # No program data at all: everything would read as cleared.
+            return False
+        held = self.get_programs(data, use_override = False)
+        for key, written in (message.get("programs") or {}).items():
+            have = held.get(key)
+            if have is None:
+                return False
+            if written.get("on"):
+                if not have["on"] or (list(have["day"]), have["hour"], have["minute"]) != (list(written["day"]), written["hour"], written["minute"]):
+                    return False
+            elif have["on"]:
+                return False
+        return True
+
+    def _book_landed(self, command):
+        """ Book a failed program write or clear as done, its programs being in the vehicle data. """
+        command["landed"] = True
+        command.pop("watch", None)
+        command["updates"].append({"info": COMMAND_STATUS_LANDED, "date": get_datetime()})
+        _LOGGER.info("Command '%s' to vehicle '%s' ended without Complete, but the vehicle reports its programs", command["name"], self._vehicle["vin"])
+        self._dismiss_notification(self._command_notification_id(command["name"]))
+
+    def _check_landed_commands(self, data):
+        """ Book recent failed program writes whose programs the new vehicle data shows. """
+        now = get_datetime()
+        for command in list(self._commands_history.values()):
+            if not isinstance(command, dict) or "sent_at" not in command or command.get("landed") or command.get("resent_as") or command.get("resend_pending"):
+                continue
+            if (now - command["sent_at"]).total_seconds() > COMMAND_LANDED_WINDOW:
+                continue
+            last = command["updates"][-1]["info"] if command["updates"] else None
+            if last is None or last in COMMAND_STATUS_STILL_IN_PROGRESS or last in COMMAND_STATUS_SUCCESS or last == "not_compatible":
+                continue
+            if self._programs_landed(command, data):
+                self._book_landed(command)
 
     def _command_chain(self, action_id):
         """ The command for action_id and its resends, in order. """
@@ -801,8 +865,8 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
         if self._auto_clear_action_id is not None:
             self._settle_auto_clear()
         self.async_update_listeners()
-        if self._queued_start is not None:
-            self._stellantis.do_async(self._send_queued_start(), wait=False)
+        if self._command_queue:
+            self._stellantis.do_async(self._send_queued_commands(), wait=False)
 
     async def send_command(self, name: str, service: str, message: dict[str, Any], retry_on_timeout: bool = False, internal: bool = False) -> str:
         """ Send a command to the vehicle and return its action id.
@@ -971,57 +1035,83 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
     async def send_preconditioning_command(self, button_name, action):
         """ Send preconditioning command to the vehicle.
 
-        A start pressed while another command is in flight, typically the clear
-        button pressed just before, waits for that command to finish and is
-        then sent, instead of being refused. Sent while a program write is
-        still being applied it was answered "Duplicate" and did nothing. A stop
-        pressed meanwhile cancels the waiting start.
+        A start pressed while another command is in flight waits for it and is
+        then sent, instead of being refused (see _queue_command). Sent while a
+        program write was still being applied it was answered "Duplicate" and
+        did nothing. A stop pressed meanwhile cancels the waiting start.
         """
-        if action == "activate" and self._command_in_flight():
-            behind = self._commands_history.get(self._pending_action_id) if self._pending_action_id else None
-            _LOGGER.info("Preconditioning start on vehicle '%s' waits for '%s' to finish", self._vehicle["vin"], behind["name"] if behind else "a resend")
-            if self._queued_start is None:
-                self._stellantis.do_async(self._check_queued_start(), PRECONDITIONING_QUEUED_START_CHECK, wait=False)
-            self._queued_start = {"name": button_name, "queued_at": get_datetime()}
-            self._add_history_note(button_name, COMMAND_STATUS_QUEUED)
+        if action == "activate" and (self._command_in_flight() or self._command_queue):
+            self._queue_command("start", button_name)
             return
-        if action != "activate" and self._queued_start is not None:
-            queued = self._queued_start
-            self._queued_start = None
-            _LOGGER.info("Waiting preconditioning start on vehicle '%s' cancelled by '%s'", self._vehicle["vin"], button_name)
-            self._add_history_note(queued["name"], COMMAND_STATUS_QUEUE_DROPPED)
+        if action != "activate" and self._drop_queued_commands(("start",), button_name):
             if not self.preconditioning_is_running:
                 return
         await self.send_command(button_name, PRECONDITIONING_SERVICE, {"asap": action, "programs": self.get_programs()})
 
-    async def _check_queued_start(self):
-        """ Send the waiting start once nothing is in flight, checking again until then. """
-        if self._queued_start is None:
-            return
-        await self._send_queued_start()
-        if self._queued_start is not None:
-            self._stellantis.do_async(self._check_queued_start(), PRECONDITIONING_QUEUED_START_CHECK, wait=False)
+    def _queue_command(self, kind, name, **extra):
+        """ Queue a preconditioning command behind the command in flight.
 
-    async def _send_queued_start(self):
-        """ Send the waiting start if nothing is in flight any more, or drop it after too long. """
-        queued = self._queued_start
-        if queued is None:
+        Pressed while another command is still on its way, a start, a program
+        write or the clear button waits for it and goes out as soon as it is
+        final, rather than being refused. A wakeup followed by a write is the
+        natural sequence, and the vehicle can fall asleep again within minutes
+        of a wakeup, so the write must follow its Complete at once. The
+        payload is built when the command is sent, from the programs as they
+        stand then.
+        """
+        if not self._command_queue:
+            self._stellantis.do_async(self._check_command_queue(), PRECONDITIONING_QUEUE_CHECK, wait=False)
+        if kind == "start":
+            # Pressed twice, it is still one start.
+            self._command_queue = [queued for queued in self._command_queue if queued["kind"] != "start"]
+        self._command_queue.append({"kind": kind, "name": name, "queued_at": get_datetime(), **extra})
+        behind = self._commands_history.get(self._pending_action_id) if self._pending_action_id else None
+        _LOGGER.info("Command '%s' to vehicle '%s' waits for '%s' to finish", name, self._vehicle["vin"], behind["name"] if behind else "the command before it")
+        self._add_history_note(name, COMMAND_STATUS_QUEUED)
+
+    def _drop_queued_commands(self, kinds, by):
+        """ Drop the queued commands of the given kinds, return whether there were any. """
+        dropped = [queued for queued in self._command_queue if queued["kind"] in kinds]
+        if not dropped:
+            return False
+        self._command_queue = [queued for queued in self._command_queue if queued["kind"] not in kinds]
+        for queued in dropped:
+            _LOGGER.info("Waiting command '%s' to vehicle '%s' cancelled by '%s'", queued["name"], self._vehicle["vin"], by)
+            self._add_history_note(queued["name"], COMMAND_STATUS_QUEUE_DROPPED)
+        return True
+
+    async def _check_command_queue(self):
+        """ Send the queue once nothing is in flight, checking again until it is empty. """
+        if not self._command_queue:
             return
-        if (get_datetime() - queued["queued_at"]).total_seconds() > PRECONDITIONING_QUEUED_START_MAX_WAIT:
-            self._queued_start = None
-            _LOGGER.warning("Preconditioning start on vehicle '%s' waited %s minutes for the previous command and was not sent", self._vehicle["vin"], PRECONDITIONING_QUEUED_START_MAX_WAIT // 60)
+        await self._send_queued_commands()
+        if self._command_queue:
+            self._stellantis.do_async(self._check_command_queue(), PRECONDITIONING_QUEUE_CHECK, wait=False)
+
+    async def _send_queued_commands(self):
+        """ Send the next queued command if nothing is in flight, drop those that waited too long. """
+        now = get_datetime()
+        expired = [queued for queued in self._command_queue if (now - queued["queued_at"]).total_seconds() > PRECONDITIONING_QUEUE_MAX_WAIT]
+        for queued in expired:
+            self._command_queue.remove(queued)
+            _LOGGER.warning("Command '%s' to vehicle '%s' waited %s minutes for the command before it and was not sent", queued["name"], self._vehicle["vin"], PRECONDITIONING_QUEUE_MAX_WAIT // 60)
             self._add_history_note(queued["name"], COMMAND_STATUS_QUEUE_DROPPED)
             self._notify_command_failed(queued["name"], COMMAND_STATUS_QUEUE_DROPPED)
+        if not self._command_queue or self._command_in_flight():
             return
-        if self._command_in_flight():
-            return
-        self._queued_start = None
+        # Taken off before sending, so a second caller cannot send it twice.
+        # The next one waits for this one to be final.
+        queued = self._command_queue.pop(0)
         try:
-            # The programs are read now, after the command it waited for: a
-            # clear it waited for is not undone by the start's payload.
-            await self.send_command(queued["name"], PRECONDITIONING_SERVICE, {"asap": "activate", "programs": self.get_programs()})
+            if queued["kind"] == "start":
+                await self.send_command(queued["name"], PRECONDITIONING_SERVICE, {"asap": "activate", "programs": self.get_programs()})
+            elif queued["kind"] == "programs":
+                await self._send_programs(queued["name"], queued["updates"])
+            else:
+                await self._send_programs_clear(queued["name"])
         except Exception as err:
-            _LOGGER.warning("Could not send the waiting preconditioning start to vehicle '%s': %s", self._vehicle["vin"], err)
+            _LOGGER.warning("Could not send the waiting command '%s' to vehicle '%s': %s", queued["name"], self._vehicle["vin"], err)
+            self._add_history_note(queued["name"], COMMAND_STATUS_QUEUE_DROPPED)
             self._notify_command_failed(queued["name"], COMMAND_STATUS_QUEUE_DROPPED)
 
     async def send_preconditioning_program(self, button_name, slot, day, hour, minute, on):
@@ -1035,14 +1125,25 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
         are not being written are read back and posted unchanged. Several slots
         are written in one command rather than one command each: the vehicle does
         not reliably act on a second command sent moments after the first.
+
+        While another command is in flight the write is queued, see
+        _queue_command. It is checked now, so a call that cannot be written
+        still fails at once.
         """
+        self._check_program_updates(updates)
+        if self._command_in_flight() or self._command_queue:
+            self._queue_command("programs", button_name, updates = deepcopy(updates))
+            return
+        await self._send_programs(button_name, updates)
+
+    def _check_program_updates(self, updates):
+        """ Refuse program updates that cannot be written. """
         if self.preconditioning_is_running:
             _LOGGER.warning("Preconditioning is running on vehicle '%s', the programs were not written", self._vehicle["vin"])
             raise ServiceValidationError(
                 translation_domain = DOMAIN,
                 translation_key = "preconditioning_program_running"
             )
-        programs = self.get_programs()
         for slot, day, hour, minute, on in updates:
             if on and preconditioning_program_time({"hour": hour, "minute": minute}) is None:
                 raise ServiceValidationError(
@@ -1054,6 +1155,12 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
                     translation_domain = DOMAIN,
                     translation_key = "preconditioning_program_days_missing"
                 )
+
+    async def _send_programs(self, button_name, updates):
+        """ Write program updates to the vehicle now, on top of the programs as they stand. """
+        self._check_program_updates(updates)
+        programs = self.get_programs()
+        for slot, day, hour, minute, on in updates:
             programs[f"program{slot}"] = {"day": day, "hour": hour, "minute": minute, "on": int(on)}
         action_id = await self.send_command(button_name, PRECONDITIONING_SERVICE, {"asap": PRECONDITIONING_PROGRAM_ASAP, "programs": programs}, True)
         self._set_programs_override(programs, action_id)
@@ -1076,7 +1183,20 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
         because it makes its own next attempt (see
         _auto_clear_preconditioning_programs), and its failures are reported
         only once it keeps failing.
+
+        The button replaces anything still queued: it is pressed to have no
+        programs and no session. Pressed while another command is in flight,
+        it is queued itself, see _queue_command, and None is returned.
         """
+        if not internal:
+            self._drop_queued_commands(("start", "programs", "clear"), button_name)
+            if self._command_in_flight():
+                self._queue_command("clear", button_name)
+                return None
+        return await self._send_programs_clear(button_name, slots, data, internal)
+
+    async def _send_programs_clear(self, button_name, slots = None, data = None, internal = False):
+        """ Send the clear now, see send_preconditioning_programs_clear. """
         if slots is None:
             slots = PRECONDITIONING_PROGRAM_SLOTS
         programs = self.get_programs(data)
@@ -1154,12 +1274,15 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
         whole update cycle returns. ``self._sensors``, kept up to date
         independently by the entities, is read the normal way via ``self``.
         """
+        self._check_landed_commands(new_data)
         if self.vehicle_type in [VEHICLE_TYPE_ELECTRIC, VEHICLE_TYPE_HYBRID]:
             await self._auto_stop_charge_at_limit()
             await self._sync_abrp_if_enabled(new_data)
+            # Before the automatic clear, which leaves the vehicle alone
+            # while anything is queued or in flight.
+            if self._command_queue:
+                await self._send_queued_commands()
             await self._auto_clear_preconditioning_programs(new_data)
-        if self._queued_start is not None:
-            await self._send_queued_start()
         await self._fetch_last_trip_on_engine_stop(new_data)
 
     async def _auto_clear_preconditioning_programs(self, new_data: dict[str, Any]) -> None:
@@ -1170,6 +1293,9 @@ class StellantisVehicleCoordinator(DataUpdateCoordinator):
         failed attempt the next one waits, see PRECONDITIONING_AUTO_CLEAR_BACKOFF.
         """
         if not self._sensors.get("switch_clear_programs_automatically", False):
+            return
+        if self._command_queue:
+            # What the user asked for goes first; a queued write resets this anyway.
             return
         if self._auto_clear_action_id is not None:
             self._settle_auto_clear()

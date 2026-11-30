@@ -33,7 +33,7 @@ def data(status="Disabled", programs=GROUP, moving=False):
 class C(base.StellantisVehicleCoordinator):
     def __init__(self, d, sensors):
         self.data = d; self._vehicle = {"vin":"VIN1","type":"Electric"}
-        self._sensors = dict(sensors); self._dropped_programs = set(); self._commands_history = {}; self._programs_override = None; self._programs_override_at = None; self._programs_override_action_id = None; self._auto_clear_action_id = None; self._auto_clear_failures = 0; self._auto_clear_next_at = None; self._auto_clear_last_status = None; self._queued_start = None; self.sent = []
+        self._sensors = dict(sensors); self._dropped_programs = set(); self._commands_history = {}; self._programs_override = None; self._programs_override_at = None; self._programs_override_action_id = None; self._auto_clear_action_id = None; self._auto_clear_failures = 0; self._auto_clear_next_at = None; self._auto_clear_last_status = None; self._command_queue = []; self.sent = []
         self._manage_charge_limit_sent = False; self._last_trip = None
         self._update_interval_seconds = 60
     async def send_command(self, n, s, m, retry=False, internal=False): self.sent.append((n, s, m))

@@ -50,7 +50,7 @@ class C(base.StellantisVehicleCoordinator):
         self._dropped_programs = set()
         self._commands_history = {}
         self._pending_action_id = None
-        self._queued_start = None
+        self._command_queue = []
         self._disabled_commands = []
         self._programs_override = None; self._programs_override_at = None; self._programs_override_action_id = None
         self._auto_clear_action_id = None; self._auto_clear_failures = 0; self._auto_clear_next_at = None; self._auto_clear_last_status = None
@@ -154,6 +154,8 @@ async def main():
 
     # --- the clear button is watched, the automatic clear is not ----------
     c = C(); st = c._stellantis
+    c.data["preconditionning"]["airConditioning"]["programs"] = [
+        {"slot": 1, "enabled": True, "start": "PT17H28M", "occurence": {"day": ["Thu"]}}]
     await c.send_preconditioning_programs_clear("Clear preconditioning programs")
     advance(301)
     await check(c)

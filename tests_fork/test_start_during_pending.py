@@ -50,7 +50,7 @@ class C(base.StellantisVehicleCoordinator):
         self._dropped_programs = set()
         self._commands_history = {}
         self._pending_action_id = None
-        self._queued_start = None
+        self._command_queue = []
         self._disabled_commands = []
         self._programs_override = None; self._programs_override_at = None; self._programs_override_action_id = None
         self._auto_clear_action_id = None; self._auto_clear_failures = 0; self._auto_clear_next_at = None; self._auto_clear_last_status = None
@@ -104,7 +104,7 @@ async def main():
     start = st.sent[1]
     assert start["asap"] == "activate"
     assert start["programs"]["program1"]["hour"] == 34, "the start carries the cleared programs, not the old ones"
-    assert c._queued_start is None
+    assert c._command_queue == []
     assert c.pending_action and c._commands_history[c._pending_action_id]["name"] == START
     await run_later(st)
     assert len(st.sent) == 2, "the timer finds nothing left to send"
@@ -167,7 +167,7 @@ async def main():
     await c.send_preconditioning_programs_clear(CLEAR)
     await c.send_preconditioning_command(START, "activate")
     await c.send_preconditioning_command("Preconditioning stop", "deactivate")
-    assert c._queued_start is None and len(st.sent) == 1, "nothing runs, so no stop is sent either"
+    assert c._command_queue == [] and len(st.sent) == 1, "nothing runs, so no stop is sent either"
     assert (START, "queue_dropped") in history(c)
     await status(c, "a1", "0")
     assert len(st.sent) == 1, "the cancelled start stays cancelled"
@@ -177,6 +177,7 @@ async def main():
 
     # --- a clear that times out is resent first ---------------------------
     c = C(); st = c._stellantis
+    set_program(c)
     await c.send_preconditioning_programs_clear(CLEAR)
     await c.send_preconditioning_command(START, "activate")
     await status(c, "a1", "300")
@@ -213,7 +214,7 @@ async def main():
         advance(30)
         await status(c, "a1", "903")
         await run_later(st)
-    assert len(st.sent) == 1 and c._queued_start is None
+    assert len(st.sent) == 1 and c._command_queue == []
     assert (START, "queue_dropped") in history(c)
     assert [k for k, *_ in st.notified] == ["command_error"], st.notified
     print("waits too long       -> dropped and notified")

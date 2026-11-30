@@ -217,19 +217,31 @@ PENDING_ACTION_TIMEOUT = 60
 # (measured 27 November 2026). A final status ends the wait at once.
 PENDING_ACTION_IN_PROGRESS_TIMEOUT = 300
 
-# A preconditioning start pressed while another command is in flight waits for
-# it rather than being refused, and is dropped if that takes longer than this.
-PRECONDITIONING_QUEUED_START_MAX_WAIT = 900
+# A preconditioning start, program write or clear pressed while another
+# command is in flight waits for it rather than being refused, and is dropped
+# if that takes longer than this.
+PRECONDITIONING_QUEUE_MAX_WAIT = 900
 
-# Seconds between checks whether a queued start can go out, while nothing
+# Seconds between checks whether a queued command can go out, while nothing
 # else (a status of the command it waits for, an update) gets there first.
-PRECONDITIONING_QUEUED_START_CHECK = 30
+PRECONDITIONING_QUEUE_CHECK = 30
 
 # Command-status entries for commands that never went out: one refused because
 # another command was still pending, one queued behind it, one dropped.
 COMMAND_STATUS_REFUSED_PENDING = "refused_pending"
 COMMAND_STATUS_QUEUED = "queued"
 COMMAND_STATUS_QUEUE_DROPPED = "queue_dropped"
+
+# Booked for a program write or clear that ended in a failure (Timeout,
+# Not confirmed) while the vehicle data shows the programs it wrote: the
+# vehicle got it. Measured 30 November 2026: a resend went Forwarded, the
+# vehicle reported the programs and started the first slot, and the command
+# still ended Timeout two minutes later.
+COMMAND_STATUS_LANDED = "landed"
+
+# How long after sending a failed program write is still checked against the
+# vehicle data, see COMMAND_STATUS_LANDED.
+COMMAND_LANDED_WINDOW = 3600
 
 # Backoff schedule (seconds) for the MQTT token refresh after a transient
 # Stellantis backend failure. Capped at the last step so a prolonged outage is
