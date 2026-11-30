@@ -14,11 +14,12 @@ pkg.__path__ = [str(ROOT / "custom_components" / "stellantis_vehicles")]
 sys.modules["stellantis_vehicles"] = pkg
 
 base = importlib.import_module("stellantis_vehicles.base")
+prec = importlib.import_module("stellantis_vehicles.client.psa.preconditioning")
 
 # Thursday 26 Nov 2026, the group of the real run: ready at 06:44/06:59/07:14/07:29
 tz = datetime.now().astimezone().tzinfo
 NOW = [None]
-base.get_datetime = lambda: NOW[0]
+base.get_datetime = prec.get_datetime = lambda: NOW[0]
 def at(h, m, s=30):
     NOW[0] = datetime(2026, 11, 26, h, m, s, tzinfo=tz)
 
@@ -30,7 +31,7 @@ def data(status="Disabled", programs=GROUP, moving=False):
     return {"preconditionning": {"airConditioning": {"status": status, "programs": list(programs)}},
             "kinetic": {"moving": moving}, "ignition": {"type": "Stop"}}
 
-class C(base.StellantisVehicleCoordinator):
+class C(prec.PreconditioningCoordinator):
     def __init__(self, d, sensors):
         self.data = d; self._vehicle = {"vin":"VIN1","type":"Electric"}
         self._sensors = dict(sensors); self._dropped_programs = set(); self._commands_history = {}; self._programs_override = None; self._programs_override_at = None; self._programs_override_action_id = None; self._auto_clear_action_id = None; self._auto_clear_failures = 0; self._auto_clear_next_at = None; self._auto_clear_last_status = None; self._command_queue = []; self._wakeup = None; self._woken_at = None; self._unreachable_at = None; self._mqtt_state = {}; self.sent = []

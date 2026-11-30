@@ -70,6 +70,13 @@ def get_coordinators(hass: HomeAssistant, device_ids):
                 translation_key = "device_not_found",
                 translation_placeholders = {"device_id": device_id}
             )
+        if not hasattr(coordinator, "send_preconditioning_programs"):
+            # Only the PSA client has writable programs (see client/psa/preconditioning.py).
+            raise ServiceValidationError(
+                translation_domain = DOMAIN,
+                translation_key = "device_no_programs",
+                translation_placeholders = {"device_id": device_id}
+            )
         coordinators.append(coordinator)
     return coordinators
 

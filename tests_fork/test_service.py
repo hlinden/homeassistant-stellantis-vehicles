@@ -13,8 +13,9 @@ pkg.__path__ = [str(ROOT / "custom_components" / "stellantis_vehicles")]
 sys.modules["stellantis_vehicles"] = pkg
 
 base = importlib.import_module("stellantis_vehicles.base")
+prec = importlib.import_module("stellantis_vehicles.client.psa.preconditioning")
 
-class FakeCoordinator(base.StellantisVehicleCoordinator):
+class FakeCoordinator(prec.PreconditioningCoordinator):
     def __init__(self, data):
         self.data = data
         self._vehicle = {"vin": "VIN1", "type": "Electric"}

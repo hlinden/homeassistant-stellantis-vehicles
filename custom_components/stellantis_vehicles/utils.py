@@ -1,4 +1,4 @@
-import asyncio
+import inspect
 import json
 import logging
 from collections import deque
@@ -16,11 +16,14 @@ from .exceptions import RateLimitException
 from .const import (
     DOMAIN,
     FIELD_ANONYMIZE_LOGS,
-    MQTT_RESP_DATA_ERROR_CODES,
-    MQTT_CHARGING_RESP_DATA_ERROR_CODES,
     PRECONDITIONING_PROGRAM_DAYS,
     PRECONDITIONING_PROGRAM_DISABLED_HOUR,
     PRECONDITIONING_PROGRAM_DISABLED_MINUTE
+)
+
+from .client.psa.const import (
+    MQTT_RESP_DATA_ERROR_CODES,
+    MQTT_CHARGING_RESP_DATA_ERROR_CODES
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -181,7 +184,7 @@ def log_call(func):
     logger = logging.getLogger(func.__module__)
     name = func.__name__
 
-    if asyncio.iscoroutinefunction(func):
+    if inspect.iscoroutinefunction(func):
         @wraps(func)
         async def wrapper(*args, **kwargs):
             logger.debug("---------- START %s", name)
@@ -295,7 +298,7 @@ class SensitiveDataFilter(logging.Filter):
       registering every token value seen.
     """
 
-    MASKED_ENTRY_KEYS = ("access_token", "refresh_token", "oauth_code", "customer_id", "text_abrp_token")
+    MASKED_ENTRY_KEYS = ("access_token", "refresh_token", "oauth_code", "customer_id", "text_abrp_token", "password", "pin_code", "email")
     CUSTOM_VALUES_LIMIT = 128
     REDACT_KEYS = ("lastPosition", "coordinates", "latitude", "longitude", "tlm", "notification_url")
     _PAGE_TOKEN_RE = re.compile(r"(pageToken=)[^&\"'\s]+")

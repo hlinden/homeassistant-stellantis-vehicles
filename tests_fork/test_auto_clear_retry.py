@@ -20,11 +20,12 @@ pkg.__path__ = [str(ROOT / "custom_components" / "stellantis_vehicles")]
 sys.modules["stellantis_vehicles"] = pkg
 
 base = importlib.import_module("stellantis_vehicles.base")
+prec = importlib.import_module("stellantis_vehicles.client.psa.preconditioning")
 
 # Wednesday 18 Nov 2026, the four slots of the real run, just after the last one
 tz = datetime.now().astimezone().tzinfo
 NOW = [datetime(2026, 11, 18, 16, 16, 30, tzinfo=tz)]
-base.get_datetime = lambda: NOW[0]
+base.get_datetime = prec.get_datetime = lambda: NOW[0]
 def advance(seconds):
     NOW[0] = NOW[0] + timedelta(seconds=seconds)
 
@@ -60,7 +61,7 @@ class FakeStellantis:
         else:
             asyncio.ensure_future(coro)
 
-class C(base.StellantisVehicleCoordinator):
+class C(prec.PreconditioningCoordinator):
     def __init__(self, sensors=None):
         self.data = car()
         self._vehicle = {"vin": "VIN1", "type": "Electric"}

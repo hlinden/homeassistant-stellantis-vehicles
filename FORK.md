@@ -24,17 +24,32 @@ does and what was measured on a real car.
 | Queue program writes, trust the vehicle data | program writes and the clear button wait for a command in flight like the start, a write or clear whose programs the vehicle reports counts as done despite a late Timeout |
 | Wake a sleeping car first | a preconditioning command pressed while the vehicle data is more than 5 minutes old is preceded by up to three WakeUps, sent after the first that completes, and not sent at all if none does, with one notification |
 | An activity sensor | `sensor.<vehicle>_activity`: waking, sending, waiting, preconditioning, unreachable, failed, programmed or idle, with the steps of the last hour as an attribute, for a status line on a dashboard |
+| Merge upstream 2026.11.2 | upstream split the coordinator into a shared one and one per cloud (PSA, Leapmotor, Uconnect); the fork's coordinator logic moved to `client/psa/preconditioning.py`, see below. Includes upstream's pycryptodome 4 fix, taken ahead as `fe4b103` |
 
 ## Files this fork touches
 
+Since the merge of upstream 2026.11.2 (30 November 2026), the fork's
+coordinator logic lives in a file of its own,
+`custom_components/stellantis_vehicles/client/psa/preconditioning.py`:
+`PreconditioningCoordinator`, a subclass of upstream's `PsaVehicleCoordinator`,
+which the PSA client builds instead of it. Where the fork changes what upstream
+does it extends upstream's method through `super()`: `send_command`,
+`update_command_history`, `_async_update_data` and `after_async_update_data`.
+Four methods it replaces outright, so an upstream change to them has to be
+carried over by hand: `pending_action` (shared coordinator), and
+`send_wakeup_command`, `get_programs` and `send_preconditioning_command` (PSA
+coordinator). Leapmotor and Uconnect vehicles are not affected: their
+coordinators are upstream's, and their entity lists leave out the fork's
+entities.
+
 Changed, so upstream edits to these can conflict:
 
-- `README.md`
-- `custom_components/stellantis_vehicles/__init__.py`
-- `custom_components/stellantis_vehicles/base.py`
+- `custom_components/stellantis_vehicles/__init__.py` (registers the service)
+- `custom_components/stellantis_vehicles/base.py` (only `StellantisBaseSwitch`'s default value and, at the end, `StellantisPreconditioningProgramEntity`)
 - `custom_components/stellantis_vehicles/button.py`
-- `custom_components/stellantis_vehicles/const.py`
-- `custom_components/stellantis_vehicles/stellantis.py` (`hass_notify` and the result-code branch of `_on_mqtt_message`, including a log line for code 113)
+- `custom_components/stellantis_vehicles/client/psa/client.py` (`coordinator_class`, and the result-code branch of `_on_mqtt_message`, including a log line for code 113)
+- `custom_components/stellantis_vehicles/client_base.py` (`hass_notify` with an id and details, `hass_dismiss_notification`)
+- `custom_components/stellantis_vehicles/const.py` (one block of constants after `PENDING_ACTION_TIMEOUT`)
 - `custom_components/stellantis_vehicles/switch.py`
 - `custom_components/stellantis_vehicles/text.py`
 - `custom_components/stellantis_vehicles/sensor.py`
@@ -42,37 +57,23 @@ Changed, so upstream edits to these can conflict:
 - `custom_components/stellantis_vehicles/translations/en.json`
 - `custom_components/stellantis_vehicles/translations/de.json`
 - `custom_components/stellantis_vehicles/utils.py`
+- `docs/PSA.md` (a features row and the section "Air conditioning programs", which were in the README before upstream moved its details there)
 - `hacs.json`
+- `tests/test_psa_setup.py` (`FORK_ENTITIES`: upstream freezes the entities of a PSA entry, the fork's come on top)
 
 Added, so they never conflict:
 
 - `FORK.md`
+- `custom_components/stellantis_vehicles/client/psa/preconditioning.py`
 - `custom_components/stellantis_vehicles/services.py`
 - `custom_components/stellantis_vehicles/services.yaml`
 - `docs/preconditioning.md`
-- `tests_fork/run_all.sh`
-- `tests_fork/stub.py`
-- `tests_fork/test_activity.py`
-- `tests_fork/test_auto_clear.py`
-- `tests_fork/test_auto_clear_retry.py`
-- `tests_fork/test_batch_write.py`
-- `tests_fork/test_clear_programs.py`
-- `tests_fork/test_command_retry.py`
-- `tests_fork/test_program_entities.py`
-- `tests_fork/test_programs_payload.py`
-- `tests_fork/test_service.py`
-- `tests_fork/test_sleeping_car.py`
-- `tests_fork/test_stale_resend.py`
-- `tests_fork/test_start_during_pending.py`
+- `tests_fork/` (`run_all.sh`, `stub.py` and the suites)
 - `tools/sync-upstream.sh`
 
-The heaviest conflict risk is `custom_components/stellantis_vehicles/base.py`,
-where the fork adds coordinator methods and one block inside
-`after_async_update_data`, and `translations/en.json`, where it adds keys inside
-existing sections. `README.md` is kept to five lines on purpose, with the detail
-in `docs/`, because upstream edits its README often. `info.md` is deliberately
-left identical to upstream: `hacs.json` sets `render_readme`, so HACS shows
-`README.md` and `info.md` is dead weight that would only double the conflicts.
+`README.md` and `info.md` are identical to upstream. The conflict risk is
+highest in `client/psa/client.py`, `translations/en.json`, where the fork adds
+keys inside existing sections, and in the four replaced methods above.
 
 ## Syncing with upstream
 
@@ -128,8 +129,19 @@ process, which breaks upstream's real Home Assistant tests. Run those with
 Points where the fork leans on upstream internals, each broken once by an
 upstream refactor that git merged without a conflict:
 
+- the PSA client builds `coordinator_class`; it must stay
+  `PreconditioningCoordinator`
+- `send_command` in the shared coordinator sets `_pending_action_id` to the
+  command it has just sent: the fork's `send_command` reads the action id from
+  there. It must not await anything between booking the command and returning
+- `update_command_history` in the shared coordinator books the update, ends the
+  pending wait at a final status and disables a command answered
+  `not_compatible`; the fork's override does the rest after it
+- the four methods the fork replaces outright (see above): compare upstream's
+  version with the fork point after every merge
 - `services.py` finds a vehicle through `config_entry.runtime_data`
-  (formerly `hass.data[DOMAIN]`). The service is registered in `async_setup`
+  (formerly `hass.data[DOMAIN]`) and its `async_get_coordinator_by_vin`. The
+  service is registered in `async_setup`
 - the coordinator reads vehicle data from `self.data`, and during an update from
   the `new_data` passed to `after_async_update_data`, since `self.data` still
   holds the previous cycle there. The automatic clear must use `new_data`
@@ -137,7 +149,7 @@ upstream refactor that git merged without a conflict:
   clear catches that and tries again on the next update. The fork changes
   upstream's `pending_action`: a final status ends it, Accepted and Forwarded
   keep it for 5 minutes
-- `stellantis.do_async` takes `wait` as a keyword
+- `do_async` (now in `client_base.py`) takes `wait` as a keyword
 - `services.py` reads a device's `config_entry_id` and falls back to
   `config_entries` on HA before 2026.x; `_vehicle_display_name` lists the
   entry's devices with `async_entries_for_config_entry`

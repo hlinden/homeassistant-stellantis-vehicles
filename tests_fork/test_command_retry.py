@@ -13,6 +13,7 @@ pkg.__path__ = [str(ROOT / "custom_components" / "stellantis_vehicles")]
 sys.modules["stellantis_vehicles"] = pkg
 
 base = importlib.import_module("stellantis_vehicles.base")
+prec = importlib.import_module("stellantis_vehicles.client.psa.preconditioning")
 
 class FakeStellantis:
     def __init__(self):
@@ -34,7 +35,7 @@ class FakeStellantis:
         self.scheduled.append(delay)
         asyncio.get_event_loop().run_until_complete(coro) if False else asyncio.ensure_future(coro)
 
-class C(base.StellantisVehicleCoordinator):
+class C(prec.PreconditioningCoordinator):
     def __init__(self):
         self.data = {"preconditionning": {"airConditioning": {"status": "Disabled", "programs": []}}}
         self._vehicle = {"vin": "VIN1", "type": "Electric"}

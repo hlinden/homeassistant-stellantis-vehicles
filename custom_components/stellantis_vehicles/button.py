@@ -126,7 +126,7 @@ async def async_setup_entry(hass:HomeAssistant, entry, async_add_entities) -> No
             )
             entities.extend([StellantisPreconditioningProgramsClearButton(coordinator, description)])
 
-    async_add_entities(entities)
+    async_add_entities([entity for entity in entities if entity._coordinator.supports("button", entity._key)])
 
 
 class StellantisWakeUpButton(StellantisBaseButton):
@@ -151,6 +151,9 @@ class StellantisLightsButton(StellantisBaseButton):
 class StellantisChargingStartStopButton(StellantisBaseActionButton):
     @property
     def available(self):
+        client_rule = self._coordinator.command_available(self._key)
+        if client_rule is not None:
+            return super().available and client_rule
         if self._coordinator._sensors.get("battery_charging") == "InProgress" and self._key == "charge_start":
             return False
         if self._coordinator._sensors.get("battery_charging") in ["Finished", "Stopped"] and self._key == "charge_stop":
@@ -166,6 +169,9 @@ class StellantisChargingStartStopButton(StellantisBaseActionButton):
 class StellantisPreconditioningButton(StellantisBaseActionButton):
     @property
     def available(self) -> bool:
+        client_rule = self._coordinator.command_available(self._key)
+        if client_rule is not None:
+            return bool(super().available and client_rule)
         if self._coordinator.vehicle_type not in [VEHICLE_TYPE_ELECTRIC, VEHICLE_TYPE_HYBRID]:
             return False
 
