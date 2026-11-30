@@ -443,6 +443,8 @@
     "command_error_message": "Der Befehl wurde nicht korrekt gesendet.",
     "program_unconfirmed_title": "Vorklimatisierungsprogramme nicht bestätigt",
     "program_unconfirmed_message": "Das Fahrzeug hat die Änderung seiner Vorklimatisierungsprogramme nie bestätigt und sie wahrscheinlich nicht erhalten. Es hat weiterhin die Programme gespeichert, die die Programm-Entitäten zeigen: Geschriebene Programme laufen nicht, gelöschte sind nicht gelöscht.",
+    "vehicle_unreachable_title": "Fahrzeug nicht erreichbar",
+    "vehicle_unreachable_message": "Das Fahrzeug ist nicht aufgewacht, deshalb wurden diese Befehle nicht gesendet. Später erneut versuchen oder das Fahrzeug an einen Ort mit besserem Mobilfunkempfang stellen.",
     "auto_clear_failed_title": "Vorklimatisierungsprogramme nicht gelöscht",
     "auto_clear_failed_message": "Die Vorklimatisierungsprogramme konnten nicht automatisch gelöscht werden. Weitere Versuche folgen, aber das Fahrzeug hat sie noch gespeichert und führt sie am selben Wochentag erneut aus, falls sie nicht gelöscht werden."
   },

@@ -50,7 +50,7 @@ class C(base.StellantisVehicleCoordinator):
         self._dropped_programs = set()
         self._commands_history = {}
         self._pending_action_id = None
-        self._command_queue = []
+        self._command_queue = []; self._wakeup = None; self._woken_at = None; self._mqtt_state = {}
         self._disabled_commands = []
         self._programs_override = None; self._programs_override_at = None; self._programs_override_action_id = None
         self._auto_clear_action_id = None; self._auto_clear_failures = 0; self._auto_clear_next_at = None; self._auto_clear_last_status = None
@@ -238,6 +238,103 @@ async def main():
     await status(c, "a1", "502")
     assert [k for k, *_ in st.notified] == ["command_error"]
     print("start                -> not covered")
+
+    # --- a sleeping car is woken first --------------------------------------
+    def asleep(c, minutes=15 * 60):
+        c.data["updatedAt"] = (base.get_datetime() - timedelta(minutes=minutes)).isoformat()
+    def kinds(st):
+        return ["wakeup" if m.get("action") == "state" else m["asap"] for m in st.sent]
+
+    # this morning: the first WakeUp times out, the second wakes it
+    c = C(); st = c._stellantis; asleep(c)
+    await c.send_preconditioning_programs(WRITE, SLOTS)
+    assert kinds(st) == ["wakeup"], kinds(st)
+    assert (WRITE, "queued") in history(c)
+    advance(139)
+    await status(c, "a1", "300")
+    assert kinds(st) == ["wakeup", "wakeup"], "a second WakeUp right away"
+    await status(c, "a2", "903")
+    await status(c, "a2", "0")
+    assert kinds(st) == ["wakeup", "wakeup", "deactivate"], "the write right after the Complete"
+    assert st.notified == [], "a WakeUp that failed on the way is not reported"
+    # a second command within minutes needs no new WakeUp
+    await status(c, "a3", "0")
+    await c.send_preconditioning_command(START, "activate")
+    assert kinds(st)[-1] == "activate"
+    close_later(st)
+    print("asleep, WakeUp fails -> second WakeUp, then the write")
+
+    # the first WakeUp answers
+    c = C(); st = c._stellantis; asleep(c)
+    await c.send_preconditioning_command(START, "activate")
+    await status(c, "a1", "0")
+    assert kinds(st) == ["wakeup", "activate"]
+    close_later(st)
+    print("asleep, WakeUp works -> start right after it")
+
+    # three failures: nothing sent, one notification
+    c = C(); st = c._stellantis; asleep(c)
+    await c.send_preconditioning_programs(WRITE, SLOTS)
+    for a in ("a1", "a2", "a3"):
+        await status(c, a, "300")
+    await asyncio.sleep(0)
+    assert kinds(st) == ["wakeup"] * 3 and c._command_queue == []
+    assert [k for k, *_ in st.notified] == ["vehicle_unreachable"], st.notified
+    assert st.notified[0][1] == "stellantis_vehicles_vin1_vehicle_unreachable"
+    assert (WRITE, "queue_dropped") in history(c)
+    await run_later(st)
+    assert len(st.sent) == 3
+    close_later(st)
+    print("three WakeUps fail   -> nothing sent, one notification")
+
+    # a WakeUp that goes quiet counts as failed once the wait is over
+    c = C(); st = c._stellantis; asleep(c)
+    await c.send_preconditioning_programs(WRITE, SLOTS)
+    await status(c, "a1", "900")
+    for _ in range(9):
+        advance(30); await run_later(st)
+    assert kinds(st) == ["wakeup"], "still waiting for the first"
+    advance(31); await run_later(st)
+    assert kinds(st) == ["wakeup", "wakeup"], kinds(st)
+    close_later(st)
+    print("WakeUp goes quiet    -> next WakeUp after 5 minutes")
+
+    # fresh data: no WakeUp
+    c = C(); st = c._stellantis; asleep(c, minutes=2)
+    await c.send_preconditioning_programs(WRITE, SLOTS)
+    assert kinds(st) == ["deactivate"]
+    close_later(st)
+    c = C(); st = c._stellantis
+    await c.send_preconditioning_programs(WRITE, SLOTS)
+    assert kinds(st) == ["deactivate"], "unknown data age: no WakeUp"
+    close_later(st)
+    print("fresh or unknown     -> no WakeUp")
+
+    # recent MQTT event counts as fresh data
+    c = C(); st = c._stellantis; asleep(c)
+    c._mqtt_state = {"timestamp": (base.get_datetime() - timedelta(minutes=1)).isoformat()}
+    await c.send_preconditioning_command(START, "activate")
+    assert kinds(st) == ["activate"]
+    close_later(st)
+    print("fresh MQTT event     -> no WakeUp")
+
+    # rate limited: the command goes without
+    c = C(); st = c._stellantis; asleep(c)
+    async def limited(name, internal=False):
+        raise base.RateLimitException("rate_limit")
+    c.send_wakeup_command = limited
+    await c.send_preconditioning_programs(WRITE, SLOTS)
+    assert kinds(st) == ["deactivate"]
+    close_later(st)
+    print("WakeUp rate limited  -> command sent without")
+
+    # the automatic clear does not wake the car and waits for a wake sequence
+    c = C(); st = c._stellantis; asleep(c)
+    car_reports(c, SLOTS)
+    await c.send_preconditioning_programs_clear("Clear automatically", internal=True)
+    assert kinds(st) == ["deactivate"]
+    close_later(st)
+    print("automatic clear      -> no WakeUp")
     print("ALL OK")
 
 asyncio.run(main())

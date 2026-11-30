@@ -220,11 +220,23 @@ PENDING_ACTION_IN_PROGRESS_TIMEOUT = 300
 # A preconditioning start, program write or clear pressed while another
 # command is in flight waits for it rather than being refused, and is dropped
 # if that takes longer than this.
-PRECONDITIONING_QUEUE_MAX_WAIT = 900
+PRECONDITIONING_QUEUE_MAX_WAIT = 1200
 
 # Seconds between checks whether a queued command can go out, while nothing
 # else (a status of the command it waits for, an update) gets there first.
 PRECONDITIONING_QUEUE_CHECK = 30
+
+# Vehicle data older than this many seconds means the vehicle is asleep, and a
+# preconditioning command pressed by the user is preceded by a wakeup. Measured
+# 30 November 2026: the vehicle fell asleep again about five minutes after a
+# wakeup that went through, and a write sent then timed out.
+PRECONDITIONING_WAKEUP_DATA_AGE = 300
+
+# WakeUps sent in a row before giving up. The platform's own wake attempt that
+# comes with every command did not wake the vehicle, nor did a first explicit
+# WakeUp; the second one did (30 November 2026). Nothing is sent once all of
+# them have failed.
+PRECONDITIONING_WAKEUP_ATTEMPTS = 3
 
 # Command-status entries for commands that never went out: one refused because
 # another command was still pending, one queued behind it, one dropped.

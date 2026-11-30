@@ -22,6 +22,7 @@ does and what was measured on a real car.
 | A start waits for the command in flight | the pending wait lasts 5 minutes after Accepted or Forwarded and ends at any final status, a preconditioning start pressed meanwhile is sent once that command is final, a refused command shows in the command status, `Duplicate` is notified |
 | Look up devices without deprecated registry calls | `services.py` and the notification's vehicle name no longer use `DeviceEntry.config_entries` (gone in HA 2027.10) and `async_get_device` (gone in 2027.8) |
 | Queue program writes, trust the vehicle data | program writes and the clear button wait for a command in flight like the start, a write or clear whose programs the vehicle reports counts as done despite a late Timeout |
+| Wake a sleeping car first | a preconditioning command pressed while the vehicle data is more than 5 minutes old is preceded by up to three WakeUps, sent after the first that completes, and not sent at all if none does, with one notification |
 
 ## Files this fork touches
 
@@ -91,8 +92,8 @@ After pushing, Redownload in HACS and restart Home Assistant.
 the service, the clear button, the automatic clearing, the batch write, the
 resend after a timeout, the backoff and notifications of failed commands, and
 late timeouts and writes that are never confirmed, a start pressed while
-another command is in flight, program writes queued behind a wakeup, and
-writes the vehicle reports despite a failed status. They
+another command is in flight, program writes queued behind a wakeup, the
+wakeups sent ahead of a command to a sleeping vehicle, and writes the vehicle reports despite a failed status. They
 need no Home Assistant install: `tests_fork/stub.py` fabricates the modules the code
 imports. Run them after every merge.
 

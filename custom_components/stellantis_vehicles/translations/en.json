@@ -514,6 +514,8 @@
     "command_error_message": "The command was not sent correctly",
     "program_unconfirmed_title": "Preconditioning programs not confirmed",
     "program_unconfirmed_message": "The vehicle never confirmed the change to its preconditioning programs and has probably not received it. It still holds the programs the program entities show: a write will not run, a clear has not removed anything.",
+    "vehicle_unreachable_title": "Vehicle not reachable",
+    "vehicle_unreachable_message": "The vehicle did not wake up, so these commands were not sent. Try again later, or move the vehicle somewhere with better mobile reception.",
     "auto_clear_failed_title": "Preconditioning programs not cleared",
     "auto_clear_failed_message": "The preconditioning programs could not be cleared automatically. Further attempts follow, but the vehicle still holds them and will run them again on the same weekday unless they are cleared.",
     "get_oauth_code_title": "OAuth code error",

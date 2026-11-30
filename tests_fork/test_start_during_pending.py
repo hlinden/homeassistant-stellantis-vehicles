@@ -50,7 +50,7 @@ class C(base.StellantisVehicleCoordinator):
         self._dropped_programs = set()
         self._commands_history = {}
         self._pending_action_id = None
-        self._command_queue = []
+        self._command_queue = []; self._wakeup = None; self._woken_at = None; self._mqtt_state = {}
         self._disabled_commands = []
         self._programs_override = None; self._programs_override_at = None; self._programs_override_action_id = None
         self._auto_clear_action_id = None; self._auto_clear_failures = 0; self._auto_clear_next_at = None; self._auto_clear_last_status = None
@@ -210,7 +210,7 @@ async def main():
     await c.send_preconditioning_programs_clear(CLEAR)
     await status(c, "a1", "900")
     await c.send_preconditioning_command(START, "activate")
-    for _ in range(31):
+    for _ in range(41):
         advance(30)
         await status(c, "a1", "903")
         await run_later(st)
