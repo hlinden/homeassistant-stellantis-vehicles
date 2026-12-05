@@ -190,6 +190,7 @@
           "queued": "Waiting for the previous command",
           "queue_dropped": "Not sent - previous command took too long or was stopped",
           "landed": "Done - the vehicle reports the programs",
+          "woken": "Done - the vehicle has sent data since",
           "doors_state_unlocked": "All doors unlocked",
           "doors_state_locked": "All doors locked",
           "doors_discarded_door_open": "Discarded - a door is open",

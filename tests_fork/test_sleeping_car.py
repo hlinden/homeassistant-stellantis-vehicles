@@ -279,6 +279,11 @@ async def main():
     for a in ("a1", "a2", "a3"):
         await status(c, a, "300")
     await asyncio.sleep(0)
+    assert kinds(st) == ["wakeup"] * 3 and len(c._command_queue) == 1, "kept a while for late data"
+    assert st.notified == []
+    advance(599); await run_later(st)
+    assert kinds(st) == ["wakeup"] * 3 and len(c._command_queue) == 1
+    advance(2); await run_later(st)
     assert kinds(st) == ["wakeup"] * 3 and c._command_queue == []
     assert [k for k, *_ in st.notified] == ["vehicle_unreachable"], st.notified
     assert st.notified[0][1] == "stellantis_vehicles_vin1_vehicle_unreachable"
@@ -286,7 +291,7 @@ async def main():
     await run_later(st)
     assert len(st.sent) == 3
     close_later(st)
-    print("three WakeUps fail   -> nothing sent, one notification")
+    print("three WakeUps fail   -> 10 minutes more, then nothing sent, one notification")
 
     # a WakeUp that goes quiet counts as failed once the wait is over
     c = C(); st = c._stellantis; asleep(c)

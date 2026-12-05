@@ -13,7 +13,7 @@ from copy import deepcopy
 from datetime import timedelta
 from typing import Any
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 
@@ -50,6 +50,9 @@ from ...const import (
     COMMAND_LANDED_WINDOW,
     PRECONDITIONING_WAKEUP_DATA_AGE,
     PRECONDITIONING_WAKEUP_ATTEMPTS,
+    PRECONDITIONING_WAKEUP_GRACE,
+    COMMAND_STATUS_WOKEN,
+    WAKEUP_SERVICE,
     ACTIVITY_RESULT_KEEP,
     ACTIVITY_STEPS_WINDOW,
     ACTIVITY_STEPS_MAX
@@ -96,8 +99,16 @@ class PreconditioningCoordinator(PsaVehicleCoordinator):
             # Before the automatic clear, which leaves the vehicle alone
             # while anything is queued or in flight.
             if self._command_queue:
-                await self._send_queued_commands()
+                # self.data still holds the previous cycle here.
+                await self._send_queued_commands(new_data)
             await self._auto_clear_preconditioning_programs(new_data)
+
+    @callback
+    def apply_mqtt_event(self, event: dict[str, Any]) -> None:
+        """ Upstream's handling of an MQTT event, then book WakeUps its timestamp shows to have worked. """
+        super().apply_mqtt_event(event)
+        if self._check_landed_commands():
+            self.async_update_listeners()
 
     async def send_command(self, name: str, service: str, message: dict[str, Any], retry_on_timeout: bool = False, internal: bool = False) -> str:
         """ Send a command to the vehicle and return its action id.
@@ -150,6 +161,13 @@ class PreconditioningCoordinator(PsaVehicleCoordinator):
                 # The vehicle reports the programs: nothing to resend or report.
                 command.pop("retry", None)
                 self._book_landed(command)
+            elif self._is_wakeup(command):
+                if update in COMMAND_STATUS_SUCCESS:
+                    self._vehicle_woke()
+                elif update not in COMMAND_STATUS_STILL_IN_PROGRESS and update != "not_compatible" and self._vehicle_sent_data_since(command["sent_at"]):
+                    # The vehicle answered with data, whatever the platform says.
+                    landed = True
+                    self._book_landed(command, COMMAND_STATUS_WOKEN)
             will_resend = update == "300" and "retry" in command
             if will_resend:
                 age = (get_datetime() - command["sent_at"]).total_seconds()
@@ -377,17 +395,30 @@ class PreconditioningCoordinator(PsaVehicleCoordinator):
                 return False
         return True
 
-    def _book_landed(self, command):
-        """ Book a failed program write or clear as done, its programs being in the vehicle data. """
+    def _book_landed(self, command, status = COMMAND_STATUS_LANDED):
+        """ Book a failed command as done after all.
+
+        COMMAND_STATUS_LANDED: a program write or clear whose programs are in
+        the vehicle data. COMMAND_STATUS_WOKEN: a WakeUp after which the
+        vehicle sent data.
+        """
         command["landed"] = True
         command.pop("watch", None)
-        command["updates"].append({"info": COMMAND_STATUS_LANDED, "date": get_datetime()})
-        _LOGGER.info("Command '%s' to vehicle '%s' ended without Complete, but the vehicle reports its programs", command["name"], self._vehicle["vin"])
+        command["updates"].append({"info": status, "date": get_datetime()})
+        if status == COMMAND_STATUS_WOKEN:
+            _LOGGER.info("Command '%s' to vehicle '%s' ended without Complete, but the vehicle has sent data since, so it is awake", command["name"], self._vehicle["vin"])
+        else:
+            _LOGGER.info("Command '%s' to vehicle '%s' ended without Complete, but the vehicle reports its programs", command["name"], self._vehicle["vin"])
         self._dismiss_notification(self._command_notification_id(command["name"]))
 
-    def _check_landed_commands(self, data):
-        """ Book recent failed program writes whose programs the new vehicle data shows. """
+    def _check_landed_commands(self, data = None):
+        """ Book recent failed program writes whose programs the vehicle data shows, and failed WakeUps it shows to have worked.
+
+        data is the vehicle data of an update in progress, else self.data
+        is used. Returns whether anything was booked.
+        """
         now = get_datetime()
+        booked = False
         for command in list(self._commands_history.values()):
             if not isinstance(command, dict) or "sent_at" not in command or command.get("landed") or command.get("resent_as") or command.get("resend_pending"):
                 continue
@@ -396,8 +427,14 @@ class PreconditioningCoordinator(PsaVehicleCoordinator):
             last = command["updates"][-1]["info"] if command["updates"] else None
             if last is None or last in COMMAND_STATUS_STILL_IN_PROGRESS or last in COMMAND_STATUS_SUCCESS or last == "not_compatible":
                 continue
-            if self._programs_landed(command, data):
+            if self._is_wakeup(command):
+                if self._vehicle_sent_data_since(command["sent_at"], data):
+                    self._book_landed(command, COMMAND_STATUS_WOKEN)
+                    booked = True
+            elif self._programs_landed(command, data):
                 self._book_landed(command)
+                booked = True
+        return booked
 
     @property
     def activity(self):
@@ -423,7 +460,7 @@ class PreconditioningCoordinator(PsaVehicleCoordinator):
             last = pending["updates"][-1]["info"] if pending["updates"] else None
             attributes["command"] = pending["name"]
             attributes["status"] = last
-            if pending.get("service") == "/VehCharge/state":
+            if self._is_wakeup(pending):
                 attributes["attempt"] = self._wakeup["attempts"] if self._wakeup else 1
                 attributes["attempts_max"] = PRECONDITIONING_WAKEUP_ATTEMPTS if self._wakeup else 1
                 return "waking", attributes
@@ -583,7 +620,7 @@ class PreconditioningCoordinator(PsaVehicleCoordinator):
     @rate_limit(6, 1200) # 6 per 20 min
     async def send_wakeup_command(self, button_name, internal = False):
         """ Send wakeup command to the vehicle. """
-        return await self.send_command(button_name, "/VehCharge/state", {"action": "state"}, internal = internal)
+        return await self.send_command(button_name, WAKEUP_SERVICE, {"action": "state"}, internal = internal)
 
     def get_programs(self, data = None, use_override = True):
         """ Get current preconditioning programs, of data or of the last completed update.
@@ -709,52 +746,96 @@ class PreconditioningCoordinator(PsaVehicleCoordinator):
             # Nothing to wait for but a wakeup: start it now.
             await self._send_queued_commands()
 
-    def _vehicle_asleep(self):
+    def _vehicle_time(self, data = None):
+        """ The newest time stamp the vehicle put on its data or MQTT events, or None.
+
+        data is the vehicle data of an update in progress, else self.data
+        is used.
+        """
+        if data is None:
+            data = self.data or {}
+        times = [parse_timestamp(data.get("updatedAt")), parse_timestamp((self._mqtt_state or {}).get("timestamp"))]
+        times = [t for t in times if t is not None]
+        return max(times) if times else None
+
+    def _vehicle_sent_data_since(self, moment, data = None):
+        """ Whether the vehicle has stamped data later than moment, however late it arrived. """
+        newest = self._vehicle_time(data)
+        return newest is not None and newest > moment
+
+    def _vehicle_asleep(self, data = None):
         """ Whether the vehicle data is so old that the vehicle is asleep.
 
         Unknown data age counts as awake: no wakeup on a guess.
         """
         if self._woken_at is not None and (get_datetime() - self._woken_at).total_seconds() < PRECONDITIONING_WAKEUP_DATA_AGE:
             return False
-        times = [parse_timestamp((self.data or {}).get("updatedAt")), parse_timestamp((self._mqtt_state or {}).get("timestamp"))]
-        times = [t for t in times if t is not None]
-        if not times:
+        newest = self._vehicle_time(data)
+        if newest is None:
             return False
-        return (get_datetime() - max(times)).total_seconds() > PRECONDITIONING_WAKEUP_DATA_AGE
+        return (get_datetime() - newest).total_seconds() > PRECONDITIONING_WAKEUP_DATA_AGE
 
-    async def _wake_before_queue(self):
+    @staticmethod
+    def _is_wakeup(command):
+        return isinstance(command, dict) and command.get("service") == WAKEUP_SERVICE
+
+    def _vehicle_woke(self):
+        """ A WakeUp went through, ours or the user's: commands in the next minutes need none. """
+        self._woken_at = get_datetime()
+        self._dismiss_notification(self._command_notification_id("vehicle_unreachable"))
+        self._unreachable_at = None
+
+    async def _wake_before_queue(self, data = None):
         """ Wake the vehicle ahead of the queue; True once it is awake or cannot be woken by us.
 
         Called when nothing is in flight. One WakeUp at a time, up to
         PRECONDITIONING_WAKEUP_ATTEMPTS in a row, stopping at the first that
-        completes. When all of them fail the queue is dropped and the user is
-        told once. A rate limited WakeUp leaves the waking to the platform.
+        completes, or as soon as the vehicle has sent data stamped after the
+        first of them: a WakeUp can end Timeout although the vehicle woke
+        (see COMMAND_STATUS_WOKEN). When all of them fail, the queue waits
+        PRECONDITIONING_WAKEUP_GRACE more for such data, which can arrive
+        late; then it is dropped and the user is told once. A rate limited
+        WakeUp leaves the waking to the platform. data is the vehicle data of
+        an update in progress.
         """
         if self._wakeup is not None:
             command = self._commands_history.get(self._wakeup["action_id"])
             last = command["updates"][-1]["info"] if command and command["updates"] else None
-            if last in COMMAND_STATUS_SUCCESS:
+            since = self._wakeup["since"]
+            woken_by_user = self._woken_at is not None and self._woken_at >= since
+            if last in COMMAND_STATUS_SUCCESS or woken_by_user or self._vehicle_sent_data_since(since, data):
+                if last not in COMMAND_STATUS_SUCCESS:
+                    _LOGGER.info("Vehicle '%s' has sent data since the first WakeUp, it is awake", self._vehicle["vin"])
                 self._wakeup = None
-                self._woken_at = get_datetime()
-                self._dismiss_notification(self._command_notification_id("vehicle_unreachable"))
-                self._unreachable_at = None
+                self._vehicle_woke()
                 return True
             if self._wakeup["attempts"] >= PRECONDITIONING_WAKEUP_ATTEMPTS:
                 attempts = self._wakeup["attempts"]
+                now = get_datetime()
+                if self._wakeup.get("gave_up_at") is None:
+                    # No more WakeUps: they cost rate limit and service battery,
+                    # and the vehicle may well be awake with its data on the way.
+                    self._wakeup["gave_up_at"] = now
+                    _LOGGER.warning("Vehicle '%s' did not answer %s WakeUps, the waiting commands wait %s minutes more for its data", self._vehicle["vin"], attempts, PRECONDITIONING_WAKEUP_GRACE // 60)
+                    self.async_update_listeners()
+                    return False
+                if (now - self._wakeup["gave_up_at"]).total_seconds() < PRECONDITIONING_WAKEUP_GRACE:
+                    return False
                 self._wakeup = None
                 names = [queued["name"] for queued in self._command_queue]
                 _LOGGER.warning("Vehicle '%s' did not wake up after %s attempts, not sent: %s", self._vehicle["vin"], attempts, ", ".join(names))
                 for name in names:
                     self._add_history_note(name, COMMAND_STATUS_QUEUE_DROPPED)
                 self._command_queue = []
-                self._unreachable_at = get_datetime()
+                self._unreachable_at = now
                 self.async_update_listeners()
                 details = f"{self._vehicle_display_name()}: {', '.join(names)} ({attempts}x WakeUp: {self.get_translation(f'component.stellantis_vehicles.entity.sensor.command_status.state.{last}', last)})"
                 self._stellantis.do_async(self._stellantis.hass_notify("vehicle_unreachable", self._command_notification_id("vehicle_unreachable"), details), wait=False)
                 return False
-        elif not self._vehicle_asleep():
+        elif not self._vehicle_asleep(data):
             return True
         attempts = self._wakeup["attempts"] + 1 if self._wakeup else 1
+        since = self._wakeup["since"] if self._wakeup else get_datetime()
         name = self.get_translation("component.stellantis_vehicles.entity.button.wakeup.name", "WakeUp")
         try:
             action_id = await self.send_wakeup_command(name, internal = True)
@@ -767,10 +848,10 @@ class PreconditioningCoordinator(PsaVehicleCoordinator):
             _LOGGER.warning("Could not send a WakeUp to vehicle '%s': %s", self._vehicle["vin"], err)
             action_id = None
         _LOGGER.info("Vehicle '%s' is asleep, WakeUp %s of %s before the waiting commands", self._vehicle["vin"], attempts, PRECONDITIONING_WAKEUP_ATTEMPTS)
-        self._wakeup = {"attempts": attempts, "action_id": action_id}
+        self._wakeup = {"attempts": attempts, "action_id": action_id, "since": since}
         self.async_update_listeners()
         if action_id is None and attempts < PRECONDITIONING_WAKEUP_ATTEMPTS:
-            return await self._wake_before_queue()
+            return await self._wake_before_queue(data)
         return False
 
     def _drop_queued_commands(self, kinds, by):
@@ -792,10 +873,15 @@ class PreconditioningCoordinator(PsaVehicleCoordinator):
         if self._command_queue:
             self._stellantis.do_async(self._check_command_queue(), PRECONDITIONING_QUEUE_CHECK, wait=False)
 
-    async def _send_queued_commands(self):
-        """ Send the next queued command if nothing is in flight, drop those that waited too long. """
+    async def _send_queued_commands(self, data = None):
+        """ Send the next queued command if nothing is in flight, drop those that waited too long.
+
+        While the vehicle is being woken the wakeups decide when the queue is
+        given up, see _wake_before_queue. data is the vehicle data of an
+        update in progress.
+        """
         now = get_datetime()
-        expired = [queued for queued in self._command_queue if (now - queued["queued_at"]).total_seconds() > PRECONDITIONING_QUEUE_MAX_WAIT]
+        expired = [] if self._wakeup is not None else [queued for queued in self._command_queue if (now - queued["queued_at"]).total_seconds() > PRECONDITIONING_QUEUE_MAX_WAIT]
         for queued in expired:
             self._command_queue.remove(queued)
             _LOGGER.warning("Command '%s' to vehicle '%s' waited %s minutes for the command before it and was not sent", queued["name"], self._vehicle["vin"], PRECONDITIONING_QUEUE_MAX_WAIT // 60)
@@ -803,7 +889,7 @@ class PreconditioningCoordinator(PsaVehicleCoordinator):
             self._notify_command_failed(queued["name"], COMMAND_STATUS_QUEUE_DROPPED)
         if not self._command_queue or self._command_in_flight():
             return
-        if not await self._wake_before_queue():
+        if not await self._wake_before_queue(data):
             return
         if not self._command_queue:
             return

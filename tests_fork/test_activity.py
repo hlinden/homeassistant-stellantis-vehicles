@@ -142,11 +142,13 @@ async def main():
     await c.send_preconditioning_command(START, "activate")
     for a_id in ("a1", "a2", "a3"):
         await status(c, a_id, "300")
+    assert act(c) == "waiting", "waiting for late data first"
+    advance(601); await run_later(st)
     assert act(c) == "unreachable"
     advance(1801)
     assert act(c) == "idle"
     close_later(st)
-    print("not reachable        -> unreachable for 30 minutes")
+    print("not reachable        -> waiting 10 minutes, then unreachable for 30")
 
     # a failed command
     c = C(); st = c._stellantis

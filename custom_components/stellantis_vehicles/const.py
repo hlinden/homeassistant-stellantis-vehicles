@@ -151,6 +151,22 @@ COMMAND_STATUS_LANDED = "landed"
 # vehicle data, see COMMAND_STATUS_LANDED.
 COMMAND_LANDED_WINDOW = 3600
 
+# Booked for a WakeUp that ended in a failure (Timeout) while the vehicle has
+# sent data since it was sent: it woke up. Measured 3 and 5 December 2026: the
+# vehicle answered the first WakeUp with fresh data within a minute, and the
+# WakeUp still ended Timeout one to two minutes later. The data can also reach
+# the cloud late: data the vehicle stamped 20:01:10 was served at 20:12:48.
+COMMAND_STATUS_WOKEN = "woken"
+
+# The command that wakes the vehicle, see send_wakeup_command.
+WAKEUP_SERVICE = "/VehCharge/state"
+
+# After the last of the PRECONDITIONING_WAKEUP_ATTEMPTS WakeUps has failed,
+# the waiting commands are kept this many seconds more, without further
+# WakeUps, in case data from the vehicle turns up late and shows that it woke
+# after all (see COMMAND_STATUS_WOKEN). They go out as soon as it does.
+PRECONDITIONING_WAKEUP_GRACE = 600
+
 PRECONDITIONING_SERVICE = "/ThermalPrecond"
 PRECONDITIONING_PROGRAM_SLOTS = [1, 2, 3, 4]
 PRECONDITIONING_PROGRAM_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]

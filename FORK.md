@@ -24,6 +24,7 @@ does and what was measured on a real car.
 | Queue program writes, trust the vehicle data | program writes and the clear button wait for a command in flight like the start, a write or clear whose programs the vehicle reports counts as done despite a late Timeout |
 | Wake a sleeping car first | a preconditioning command pressed while the vehicle data is more than 5 minutes old is preceded by up to three WakeUps, sent after the first that completes, and not sent at all if none does, with one notification |
 | An activity sensor | `sensor.<vehicle>_activity`: waking, sending, waiting, preconditioning, unreachable, failed, programmed or idle, with the steps of the last hour as an attribute, for a status line on a dashboard |
+| A WakeUp counts when the vehicle answers | a WakeUp that ends Timeout after the vehicle has sent newer data is booked `woken`, the wake loop stops at such data, and after three failed WakeUps the queue waits 10 more minutes for data that arrives late |
 | Merge upstream 2026.11.2 | upstream split the coordinator into a shared one and one per cloud (PSA, Leapmotor, Uconnect); the fork's coordinator logic moved to `client/psa/preconditioning.py`, see below. Includes upstream's pycryptodome 4 fix, taken ahead as `fe4b103` |
 
 ## Files this fork touches
@@ -34,7 +35,8 @@ coordinator logic lives in a file of its own,
 `PreconditioningCoordinator`, a subclass of upstream's `PsaVehicleCoordinator`,
 which the PSA client builds instead of it. Where the fork changes what upstream
 does it extends upstream's method through `super()`: `send_command`,
-`update_command_history`, `_async_update_data` and `after_async_update_data`.
+`update_command_history`, `_async_update_data`, `after_async_update_data` and
+`apply_mqtt_event`.
 Four methods it replaces outright, so an upstream change to them has to be
 carried over by hand: `pending_action` (shared coordinator), and
 `send_wakeup_command`, `get_programs` and `send_preconditioning_command` (PSA
@@ -92,12 +94,12 @@ After pushing, Redownload in HACS and restart Home Assistant.
 
 ## Checking it still works
 
-`./tests_fork/run_all.sh` runs twelve offline suites covering the payload, the entities,
+`./tests_fork/run_all.sh` runs thirteen offline suites covering the payload, the entities,
 the service, the clear button, the automatic clearing, the batch write, the
 resend after a timeout, the backoff and notifications of failed commands, and
 late timeouts and writes that are never confirmed, a start pressed while
 another command is in flight, program writes queued behind a wakeup, the
-wakeups sent ahead of a command to a sleeping vehicle, writes the vehicle reports despite a failed status, and the activity sensor. They
+wakeups sent ahead of a command to a sleeping vehicle, writes the vehicle reports despite a failed status, the activity sensor, and WakeUps the vehicle answered despite a Timeout. They
 need no Home Assistant install: `tests_fork/stub.py` fabricates the modules the code
 imports. Run them after every merge.
 
