@@ -26,6 +26,7 @@ does and what was measured on a real car.
 | An activity sensor | `sensor.<vehicle>_activity`: waking, sending, waiting, preconditioning, unreachable, failed, programmed or idle, with the steps of the last hour as an attribute, for a status line on a dashboard |
 | A WakeUp counts when the vehicle answers | a WakeUp that ends Timeout after the vehicle has sent newer data is booked `woken`, the wake loop stops at such data, and after three failed WakeUps the queue waits 10 more minutes for data that arrives late |
 | Merge upstream 2026.11.2 | upstream split the coordinator into a shared one and one per cloud (PSA, Leapmotor, Uconnect); the fork's coordinator logic moved to `client/psa/preconditioning.py`, see below. Includes upstream's pycryptodome 4 fix, taken ahead as `fe4b103` |
+| Survive a rejected remote command token | when Stellantis rejects the MQTT refresh token, new tokens are requested with an OTP code (like upstream PR #733 and the vendor app), retried after 12, 30 and 60 minutes; only then are remote commands disabled, and the reauth asks for the SMS code instead of a full login. The enrolment requests send the `client_secret` header like the app, and a 401 in the config flow no longer crashes it (upstream #728) |
 
 ## Files this fork touches
 
@@ -49,9 +50,11 @@ Changed, so upstream edits to these can conflict:
 - `custom_components/stellantis_vehicles/__init__.py` (registers the service)
 - `custom_components/stellantis_vehicles/base.py` (only `StellantisBaseSwitch`'s default value and, at the end, `StellantisPreconditioningProgramEntity`)
 - `custom_components/stellantis_vehicles/button.py`
-- `custom_components/stellantis_vehicles/client/psa/client.py` (`coordinator_class`, and the result-code branch of `_on_mqtt_message`, including a log line for code 113)
+- `custom_components/stellantis_vehicles/client/psa/client.py` (`coordinator_class`, the result-code branch of `_on_mqtt_message`, including a log line for code 113, the MQTT token refresh, and the 401 branch of `make_http_request`)
+- `custom_components/stellantis_vehicles/client/psa/const.py` (`GET_OTP_HEADERS`, `MQTT_REJECTED_RETRY_DELAYS`)
+- `custom_components/stellantis_vehicles/config_flow.py` (the reauth for remote commands only)
 - `custom_components/stellantis_vehicles/client_base.py` (`hass_notify` with an id and details, `hass_dismiss_notification`)
-- `custom_components/stellantis_vehicles/const.py` (one block of constants after `PENDING_ACTION_TIMEOUT`)
+- `custom_components/stellantis_vehicles/const.py` (`REAUTH_REMOTE_COMMANDS`, and one block of constants after `PENDING_ACTION_TIMEOUT`)
 - `custom_components/stellantis_vehicles/switch.py`
 - `custom_components/stellantis_vehicles/text.py`
 - `custom_components/stellantis_vehicles/sensor.py`

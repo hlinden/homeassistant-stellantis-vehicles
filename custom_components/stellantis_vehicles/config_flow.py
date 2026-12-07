@@ -26,6 +26,7 @@ from .const import (
     FIELD_OAUTH_CODE,
     FIELD_OAUTH_CODE_URL,
     FIELD_REMOTE_COMMANDS,
+    REAUTH_REMOTE_COMMANDS,
     FIELD_SMS_CODE,
     FIELD_PIN_CODE,
     FIELD_NOTIFICATIONS,
@@ -145,6 +146,8 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         self.errors = {}
         self._translations = None
         self._enable_remote_commands = False
+        # Reauth where only the remote commands need a new activation.
+        self._reauth_remote_commands = False
 
 
     async def init_translations(self):
@@ -379,6 +382,8 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
                 await self.stellantis.hass_notify("otp_error")
                 if self.source == SOURCE_RECONFIGURE:
                     return self.async_abort(reason=message)
+                if self._reauth_remote_commands:
+                    return self.async_show_form(step_id="reauth_confirm", errors={"base": message})
                 self.errors[FIELD_OAUTH_MANUAL_MODE] = message
                 return await self.async_step_oauth_mode()
 
@@ -394,6 +399,8 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
                 message = self.get_error_message("get_mqtt_access_token", e)
             if self.source == SOURCE_RECONFIGURE:
                 return self.async_abort(reason=message)
+            if self._reauth_remote_commands:
+                return self.async_show_form(step_id="reauth_confirm", errors={"base": message})
             self.errors[FIELD_OAUTH_MANUAL_MODE] = message
             return await self.async_step_oauth_mode()
 
@@ -496,11 +503,22 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         for key in (FIELD_NOTIFICATIONS, FIELD_ANONYMIZE_LOGS, FIELD_MQTT_LIVE_UPDATES):
             if key in entry_data:
                 self.data[key] = entry_data[key]
+        self._reauth_remote_commands = bool(entry_data.get(REAUTH_REMOTE_COMMANDS))
         return await self.async_step_reauth_confirm()
 
 
     async def async_step_reauth_confirm(self, user_input=None):
         if user_input is None:
             return self.async_show_form(step_id="reauth_confirm")
+
+        if self._reauth_remote_commands:
+            # The OAuth login works: skip it and go straight to the SMS code. If
+            # it died meanwhile, the otp step falls back to the full login.
+            stellantis = getattr(self._get_reauth_entry(), "runtime_data", None)
+            if stellantis is not None:
+                await self.init_translations()
+                self.stellantis = stellantis
+                self.data.update({FIELD_REMOTE_COMMANDS: True})
+                return await self.async_step_otp()
 
         return await self.async_step_oauth_mode()

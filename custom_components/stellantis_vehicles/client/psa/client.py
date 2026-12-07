@@ -34,6 +34,7 @@ from ...const import (
     FIELD_MOBILE_APP,
     FIELD_COUNTRY_CODE,
     FIELD_MQTT_LIVE_UPDATES,
+    REAUTH_REMOTE_COMMANDS,
     COMMAND_STATUS_SUCCESS,
     ABRP_URL,
     ABRP_API_KEY
@@ -70,6 +71,7 @@ from .const import (
     MQTT_REFRESH_TOKEN_TTL,
     OTP_FILENAME,
     MQTT_TOKEN_RETRY_BACKOFF,
+    MQTT_REJECTED_RETRY_DELAYS,
     OAUTH_TOKEN_RETRY_BACKOFF
 )
 
@@ -79,6 +81,10 @@ _LOGGER = logging.getLogger(__name__)
 # attempt, every reload), and nothing ever removed the old one, so filters
 # stacked on this logger (issue #414, PR #593).
 _LOGGER.addFilter(SENSITIVE_DATA_FILTER)
+
+
+class MqttGrantsRejected(ConfigEntryAuthFailed):
+    """Neither the MQTT refresh token nor an OTP code got a new MQTT token."""
 
 
 # Request body fields that are never logged, whatever the anonymize option:
@@ -253,7 +259,14 @@ class StellantisBase(BaseVehiclesClient):
                         # short-lived blip right after a token rotation, so
                         # refresh the token once and retry the same request
                         # before surfacing an error.
-                        if not _retried and OAUTH_TOKEN_URL not in url:
+                        is_bearer = (headers or {}).get("Authorization", "").startswith("Bearer ")
+                        if not _retried and is_bearer and not hasattr(self, "refresh_oauth_token_request"):
+                            # Config flow client: its token was issued seconds ago
+                            # and there is no entry to refresh it for (#728).
+                            _LOGGER.debug("401 received with a new OAuth token, retrying once")
+                            await asyncio.sleep(2)
+                            return await self.make_http_request(url, method, headers, params, json_data, data, timeout, _retried=True)
+                        if not _retried and OAUTH_TOKEN_URL not in url and hasattr(self, "refresh_oauth_token_request"):
                             _LOGGER.debug("401 received, refreshing the OAuth token and retrying once")
                             rejected_token = (headers or {}).get("Authorization", "").removeprefix("Bearer ")
                             try:
@@ -424,6 +437,12 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
         self._mqtt_token_scheduled = None
         self._mqtt_token_retry = 0
         self._oauth_token_retry = 0
+        # Serialises MQTT token refreshes: a timer, a command and a dropped
+        # connection can ask for one at once, and each could spend an OTP code.
+        self._mqtt_refresh_lock = asyncio.Lock()
+        # Attempts refused in a row, and when the next one is allowed.
+        self._mqtt_rejected = 0
+        self._mqtt_rejected_until = None
 
     def async_get_coordinator_by_action_id(self, action_id):
         for vin in self._coordinator_dict:
@@ -741,6 +760,15 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
 
     @log_call
     async def scheduled_mqtt_token_refresh(self, now:datetime | None = None, force:bool = False) -> None:
+        async with self._mqtt_refresh_lock:
+            await self._scheduled_mqtt_token_refresh(force)
+
+    def _oauth_refresh_token_rejected(self) -> bool:
+        """ Whether the OAuth refresh token is the one Stellantis rejected: then an MQTT request fails for that reason. """
+        refresh_token = (self.get_config("oauth") or {}).get("refresh_token")
+        return refresh_token is not None and refresh_token == self._oauth_rejected_refresh_token
+
+    async def _scheduled_mqtt_token_refresh(self, force:bool) -> None:
         if not self.remote_commands:
             return
         def get_next_run():
@@ -749,10 +777,16 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
             return datetime.fromisoformat(expires_in) - timedelta(minutes=3)
         try:
             self.reset_scheduled_mqtt_token()
-            if force or get_datetime() > get_next_run():
-                await self.refresh_mqtt_token_request()
-            self._mqtt_token_retry = 0
-            next_run = get_next_run()
+            if self._mqtt_rejected_until is not None and get_datetime() < self._mqtt_rejected_until:
+                # Not even when forced: every attempt can spend an OTP code.
+                next_run = self._mqtt_rejected_until
+            else:
+                if force or get_datetime() > get_next_run():
+                    await self.refresh_mqtt_token_request()
+                self._mqtt_token_retry = 0
+                self._mqtt_rejected = 0
+                self._mqtt_rejected_until = None
+                next_run = get_next_run()
         except CommunicationError as err:
             self._mqtt_token_retry += 1
             idx = min(self._mqtt_token_retry - 1, len(MQTT_TOKEN_RETRY_BACKOFF) - 1)
@@ -774,15 +808,29 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
             _LOGGER.error("MQTT authentication error. To enable remote commands again please reconfigure the integration")
             return
         except ConfigEntryAuthFailed as err:
-            # OTP material missing or rejected (get_otp_code, the OTP token
-            # request): nothing to retry, the entry has to be reconfigured.
             self._mqtt_token_retry = 0
+            grants_rejected = isinstance(err, MqttGrantsRejected)
+            if grants_rejected and self._mqtt_rejected < len(MQTT_REJECTED_RETRY_DELAYS):
+                next_run = get_datetime() + timedelta(seconds=MQTT_REJECTED_RETRY_DELAYS[self._mqtt_rejected])
+                self._mqtt_rejected += 1
+                self._mqtt_rejected_until = next_run
+                _LOGGER.warning(
+                    "Stellantis rejected the MQTT refresh token and the OTP code (attempt %s of %s), next retry at %s: %s",
+                    self._mqtt_rejected, len(MQTT_REJECTED_RETRY_DELAYS) + 1, next_run, err,
+                )
+                self._schedule_mqtt_token_refresh(next_run)
+                return
+            # Still rejected after the retries, OTP material missing, or the
+            # OAuth login is dead: the user has to act.
+            self._mqtt_rejected = 0
+            self._mqtt_rejected_until = None
             self.disable_remote_commands()
             await self.hass_notify("reconfigure_otp")
             _LOGGER.error("MQTT authentication failed, starting the reauth flow: %s", err)
             try:
                 if self._entry is not None:
-                    self._entry.async_start_reauth(self._hass)
+                    # With a working OAuth login only the SMS activation is needed.
+                    self._entry.async_start_reauth(self._hass, data={REAUTH_REMOTE_COMMANDS: not self._oauth_refresh_token_rejected()})
             except Exception:
                 _LOGGER.exception("Could not start the reauth flow")
             return
@@ -791,6 +839,9 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
             # inside the try and is only re-armed below.
             _LOGGER.exception("Unexpected error during the MQTT token refresh, retrying in 5 minutes")
             next_run = get_datetime() + timedelta(minutes=5)
+        self._schedule_mqtt_token_refresh(next_run)
+
+    def _schedule_mqtt_token_refresh(self, next_run:datetime) -> None:
         if self._shutting_down:
             # Unloaded while the refresh was in flight: don't re-arm the timer.
             return
@@ -805,15 +856,35 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
         mqtt_config = self.get_config("mqtt")
         refresh_token_almost_expired = "refresh_token_expires_at" not in mqtt_config or datetime.fromisoformat(mqtt_config["refresh_token_expires_at"]) < get_datetime()
         if refresh_token_almost_expired and not access_token_only:
-            otp_code = await self.get_otp_code()
             try:
+                otp_code = await self.get_otp_code()
                 token_request = await self.make_http_request(url, 'POST', headers, None, {"grant_type": "password", "password": otp_code})
-            except ConfigEntryAuthFailed:
+            except RateLimitException:
+                # No OTP code left for today, the refresh token may still work.
+                _LOGGER.warning("OTP rate limit reached, refreshing only the MQTT access_token")
+                return await self.refresh_mqtt_token_request(access_token_only=True)
+            except (ConfigEntryAuthFailed, ConfigException):
+                if self.otp is None or self._oauth_refresh_token_rejected():
+                    raise
                 _LOGGER.warning("Attempt to refresh MQTT access_token/refresh_token failed. This is NOT an error as long as the following attempt to refresh only the access_token (using current refresh_token) succeeds")
                 return await self.refresh_mqtt_token_request(access_token_only=True)
         else:
             json_data = self.apply_dict_params(MQTT_REFRESH_TOKEN_JSON_DATA)
-            token_request = await self.make_http_request(url, 'POST', headers, None, json_data)
+            try:
+                token_request = await self.make_http_request(url, 'POST', headers, None, json_data)
+            except ConfigEntryAuthFailed as err:
+                if self._oauth_refresh_token_rejected():
+                    # Not an MQTT problem, an OTP request would fail the same way.
+                    raise
+                if access_token_only:
+                    # The OTP was already refused just before.
+                    raise MqttGrantsRejected(str(err)) from err
+                # Stellantis can revoke the MQTT refresh token long before
+                # MQTT_REFRESH_TOKEN_TTL (2026-12-07, for many accounts at
+                # once). Like the vendor app, get a new token pair with an OTP
+                # code, which needs no SMS.
+                _LOGGER.warning("MQTT refresh token rejected before its expected expiry, requesting new MQTT tokens with an OTP code")
+                token_request = await self._request_mqtt_tokens_with_otp(url, headers)
         if "access_token" not in token_request:
             _LOGGER.warning("Refreshing mqtt access_token failed (no access_token in response)")
             # An error body should not carry a valid rotating secret, but mask a
@@ -836,6 +907,21 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
         # so a client created with the previous token would keep using it.
         if self._mqtt is not None:
             self._mqtt.username_pw_set(MQTT_USERNAME, mqtt_config["access_token"])
+
+    async def _request_mqtt_tokens_with_otp(self, url, headers):
+        """ New MQTT tokens for an OTP code, once the refresh token is rejected. """
+        try:
+            otp_code = await self.get_otp_code()
+            return await self.make_http_request(url, 'POST', headers, None, {"grant_type": "password", "password": otp_code})
+        except RateLimitException:
+            raise
+        except Exception as err:
+            if self.otp is None or self._oauth_refresh_token_rejected():
+                # No OTP material, or the OAuth login is dead: retrying is pointless.
+                raise
+            # Any other failure, a network error included, has used up a code:
+            # take the slow retries, not the quick ones.
+            raise MqttGrantsRejected(str(err) or type(err).__name__) from err
 
     @log_call
     async def connect_mqtt(self):
@@ -1055,6 +1141,8 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
         # we need to refresh the token if it is expired, either here upfront or in the mqtt callback '_on_mqtt_message' in case of result_code 400
         try:
             await self.scheduled_mqtt_token_refresh(force=force_token_refresh)
+            if self._mqtt_rejected_until is not None:
+                raise CommunicationError(f"Stellantis rejected the remote command token, next retry at {self._mqtt_rejected_until}")
 
             # Ensure that the MQTT client is connected
             if self._mqtt is None or not self._mqtt.is_connected():
@@ -1088,8 +1176,8 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
             _LOGGER.error("MQTT authentication error. To enable remote commands again please reconfigure the integration")
             # Re-raise so the caller can trigger Home Assistant's reauth flow.
             raise
-        except CommunicationError:
-            _LOGGER.warning("Could not send MQTT message for %s: MQTT client is not connected", service)
+        except CommunicationError as err:
+            _LOGGER.warning("Could not send MQTT message for %s: %s", service, err)
             raise
         except Exception:
             _LOGGER.exception("Unexpected error during MQTT message sending")

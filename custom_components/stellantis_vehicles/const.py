@@ -46,6 +46,8 @@ FIELD_OAUTH_MANUAL_MODE = "oauth_manual_mode"
 FIELD_OAUTH_CODE = "oauth_code"
 FIELD_OAUTH_CODE_URL = "oauth_code_url"
 FIELD_REMOTE_COMMANDS = "remote_commands"
+# Marks a reauth flow that only has to activate the remote commands again.
+REAUTH_REMOTE_COMMANDS = "reauth_remote_commands"
 FIELD_SMS_CODE = "sms_code"
 FIELD_PIN_CODE = "pin_code"
 FIELD_NOTIFICATIONS = "notifications"

@@ -124,7 +124,9 @@ GET_OTP_HEADERS = {
     "Authorization": "Bearer {#oauth|access_token#}",
     "User-Agent": "okhttp/4.8.0",
     "Accept": "application/hal+json",
-    "x-introspect-realm": "{#realm#}"
+    "x-introspect-realm": "{#realm#}",
+    # The vendor app sends it with every request that carries the OAuth token.
+    "client_secret": "{#client_secret#}"
 }
 
 OAUTH_GET_TOKEN_QUERY_PARAMS = {
@@ -152,6 +154,12 @@ MQTT_REFRESH_TOKEN_JSON_DATA = {
 # Stellantis backend failure. Capped at the last step so a prolonged outage is
 # retried every ~15 min instead of once a minute.
 MQTT_TOKEN_RETRY_BACKOFF = (60, 120, 300, 600, 900)
+
+# Waits (seconds) after Stellantis refused both the MQTT refresh token and an
+# OTP code. Refusals can be transient (an OTP was refused twice and accepted 12
+# minutes later). Every attempt can spend one of the 6 OTP codes per day: the
+# first one plus these three leave two for a manual setup.
+MQTT_REJECTED_RETRY_DELAYS = (720, 1800, 3600)
 
 # Same schedule for the OAuth token refresh: retried on a capped backoff after a
 # transient failure instead of a flat 5-minute loop, and logged at WARNING.
