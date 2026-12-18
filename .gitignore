@@ -3,3 +3,7 @@ __pycache__
 .vscode
 data.json
 .pytest_cache
+
+# Local reverse-engineering artifacts (APKs, HAR captures, logs). These may
+# contain account credentials and tokens, so they must never be committed.
+input/
