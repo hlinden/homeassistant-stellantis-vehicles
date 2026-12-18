@@ -21,23 +21,21 @@ Flow, traced from two HAR captures (id-dcr.opel.com, 2026-12-07 and
   8. /am/oauth2/access_token                     -> access + refresh token
 
 The one step that cannot be done with `requests` is the Google reCAPTCHA that
-Gigya asks for on `accounts.login`.  It renders reCAPTCHA v3 (`captchaToken`,
-`captchaType=reCaptchaV3`, invisible) AND a v2 checkbox as a fallback, so a
-headless client is likely to be challenged.  Two ways around it, both accepted:
+Gigya asks for on `accounts.login` (reCAPTCHA v3, invisible, plus a v2 checkbox
+fallback).  So there are three ways in:
+
+  * Easiest - a real browser.  Run with no arguments: the script opens the
+    authorize URL in Chromium, you log in there (reCAPTCHA + consent), then
+    paste the code back.  No extra dependencies.  With `--email`/`--password`
+    and Playwright installed it fills the form and captures the code for you.
 
   * --gigya-token <glt_...>   a login token grabbed from a browser that is
-                              already logged in.  Log in at https://id-dcr.opel.com
-                              in a desktop browser, open DevTools -> Network,
-                              and copy the value of the cookie
-                              `glt_4_Xgi-6nBGsRQYtWezPHJYfQ` (a long
-                              `st2.s....` string).  It lives ~30 days
-                              (sessionExpiration=2592000) and skips step 3.
+                              already logged in (DevTools -> Network, cookie
+                              `glt_4_Xgi-6nBGsRQYtWezPHJYfQ`).  Lives ~30 days,
+                              skips the login and the reCAPTCHA.
 
   * --captcha-token <token>   a reCAPTCHA v3 token minted in a browser console
                               (grecaptcha.execute(...)); single-use.
-
-If neither is given, the script still tries `accounts.login` directly: some
-accounts/IPs are not challenged and it just works.
 
 Logging: every HTTP exchange is logged at DEBUG (`-v`), with secrets (password,
 email, codes, tokens, cookies) redacted to `***` so the log is shareable.  Run
@@ -53,7 +51,11 @@ import base64
 import json
 import logging
 import re
+import subprocess
+import shutil
 import sys
+import time
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlparse, parse_qs
@@ -380,12 +382,103 @@ def exchange_code(session, app, country, code):
         raise LoginError(f"access_token returned non-JSON (HTTP {r.status_code}): {_redact(r.text[:300])}")
 
 
+def browser_login(app, country, email=None, password=None):
+    """Open the login in a Chromium browser and return the OAuth code.
+
+    Gigya blocks a headless `accounts.login` (reCAPTCHA), so this opens the
+    authorize URL in a real browser, you log in and accept the consent there,
+    then paste the code from the `mymopsdk://` redirect back here.  `email` /
+    `password` are ignored (you type them in the browser).
+
+    If Playwright is installed and credentials are given, it instead fills the
+    form and captures the code automatically.
+    """
+    authorize_url = build_authorize_url(app, country)
+    redirect_prefix = f'{app["scheme"]}://oauth2redirect/{country.lower()}'
+
+    if email and password:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            LOG.info("Playwright not installed; falling back to a plain browser window")
+        else:
+            return _playwright_login(sync_playwright, authorize_url, redirect_prefix, email, password)
+
+    print(f"\nA browser window is opening for the login:\n\n  {authorize_url}\n")
+    print("Log in (reCAPTCHA + consent). The browser will end at:\n\n"
+          f"  {redirect_prefix}?code=…\n\n"
+          "Copy that code (or the whole URL) and paste it below.")
+    opened = False
+    for cmd in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable",
+                "brave-browser", "microsoft-edge"):
+        path = shutil.which(cmd)
+        if path:
+            subprocess.Popen([path, authorize_url],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            opened = True
+            break
+    if not opened:
+        webbrowser.open(authorize_url)
+
+    value = input("OAuth code (or redirect URL): ").strip()
+    m = re.search(r"(?:^|[?&])code=([^&#\s]+)", value)
+    # A bare code (no "code=" prefix) is accepted too, like the integration's
+    # extract_oauth_code: take everything before the first "&".
+    return m.group(1) if m else value.split("&", 1)[0].strip()
+
+
+def _playwright_login(sync_playwright, authorize_url, redirect_prefix, email, password):
+    """Drive Chromium with Playwright: fill the form, capture the code."""
+    captured = {}
+
+    def on_request(req):
+        if req.url.startswith(redirect_prefix) and "url" not in captured:
+            captured["url"] = req.url
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=False)
+        page = browser.new_page()
+        page.on("request", on_request)
+        LOG.info("opening the login in Chromium (a window will appear) ...")
+        page.goto(authorize_url, wait_until="domcontentloaded")
+        try:
+            page.wait_for_selector('input[type="password"]', timeout=45000)
+        except Exception:
+            LOG.info("no login form shown: the session is already logged in")
+        else:
+            page.fill('input[type="email"], input[name="username"], input.gigya-input-text', email)
+            page.fill('input[type="password"]', password)
+            LOG.info("credentials filled; submit the form and solve the "
+                     "reCAPTCHA in the browser window if one appears")
+            for sel in ('input[type="submit"]', 'button[type="submit"]',
+                        'input[value*="Anmelden"]', 'button:has-text("Anmelden")',
+                        'button:has-text("Log in")'):
+                try:
+                    page.click(sel, timeout=1500)
+                    break
+                except Exception:
+                    continue
+        LOG.info("finish the login and the consent in the browser window; "
+                 "waiting for the authorization code ...")
+        deadline = time.time() + 300
+        while not captured and time.time() < deadline:
+            page.wait_for_timeout(1000)
+        browser.close()
+
+    if not captured:
+        raise LoginError("no mymopsdk:// redirect was seen; did the login complete?")
+    code = parse_qs(urlparse(captured["url"]).query).get("code", [None])[0]
+    if not code:
+        raise LoginError(f"redirect carried no code: {captured['url']}")
+    return code
+
+
 def main():
     ap = argparse.ArgumentParser(description="Reimplement the Stellantis PSA-brand login in HTTP.")
     ap.add_argument("--app", default="MyOpel", choices=list(CONFIGS), help="brand, default MyOpel")
     ap.add_argument("--country", default="DE", help="country code, e.g. DE, GB, FR")
-    ap.add_argument("--email", help="account email (skip if --gigya-token is given)")
-    ap.add_argument("--password", help="account password (skip if --gigya-token is given)")
+    ap.add_argument("--email", help="account email (optional; with --password and Playwright it auto-fills)")
+    ap.add_argument("--password", help="account password (optional; with --email and Playwright it auto-fills)")
     ap.add_argument("--gigya-token", help="a glt_... login token, skips accounts.login")
     ap.add_argument("--captcha-token", help="a reCAPTCHA v3 token for accounts.login")
     ap.add_argument("--tokens", action="store_true", help="also exchange the code for tokens")
@@ -407,6 +500,25 @@ def main():
 
     for secret in (args.email, args.password, args.gigya_token, args.captcha_token):
         register_secret(secret)
+
+    # Browser mode: plain credentials, no token.  Gigya blocks a bare
+    # accounts.login (reCAPTCHA v3 + v2), so open a browser and let a human
+    # log in there.  With --email/--password (and Playwright installed) the
+    # form is filled automatically; otherwise you just paste the code back.
+    if not args.gigya_token and not args.captcha_token:
+        code = browser_login(app, args.country, args.email, args.password)
+        register_secret(code)
+        print(f"\nOAUTH CODE: {code}")
+        if args.tokens:
+            tokens = exchange_code(requests.Session(), app, args.country, code)
+            if "access_token" in tokens:
+                register_secret(tokens["access_token"])
+                register_secret(tokens.get("refresh_token"))
+                print("ACCESS TOKEN:  " + tokens["access_token"])
+                print("REFRESH TOKEN: " + tokens.get("refresh_token", ""))
+            else:
+                print("token exchange response: " + json.dumps(tokens, indent=2))
+        return
 
     session = requests.Session()
     session.headers["User-Agent"] = UA
