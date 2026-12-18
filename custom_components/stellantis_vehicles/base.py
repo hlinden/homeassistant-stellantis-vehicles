@@ -962,10 +962,11 @@ class StellantisBaseNumber(StellantisRestoreEntity, NumberEntity):
 
 
 class StellantisBaseSwitch(StellantisRestoreEntity, SwitchEntity):
-    def __init__(self, coordinator, description, default_value = False) -> None:
+    def __init__(self, coordinator, description, default_on = False) -> None:
         super().__init__(coordinator, description)
         self._sensor_key = f"switch_{self._key}"
-        self._default_value = bool(default_value)
+        # State used while nothing has been stored for this vehicle yet.
+        self._default_on = default_on
 
     @property
     def is_on(self):
@@ -977,8 +978,9 @@ class StellantisBaseSwitch(StellantisRestoreEntity, SwitchEntity):
             return value
         if self._sensor_key in self._coordinator._sensors:
             return self._coordinator._sensors.get(self._sensor_key)
-        self._coordinator._sensors[self._sensor_key] = self._default_value
-        return self._default_value
+        # Exposed to the sensors, so they apply the same default.
+        self._coordinator._sensors[self._sensor_key] = self._default_on
+        return self._default_on
 
     async def async_turn_on(self, **kwargs:Any) -> None:
         """ Turn on. """

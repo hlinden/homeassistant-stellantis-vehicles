@@ -26,7 +26,7 @@ from ...const import (
     VEHICLE_TYPE_ELECTRIC,
     VEHICLE_TYPE_HYBRID,
     COMMAND_STATUS_STILL_IN_PROGRESS,
-    PENDING_ACTION_TIMEOUT,
+    PENDING_ACTION_UNHEARD_TIMEOUT,
     PRECONDITIONING_SERVICE,
     PRECONDITIONING_PROGRAM_ASAP,
     PRECONDITIONING_PROGRAM_SLOTS,
@@ -275,7 +275,7 @@ class PreconditioningCoordinator(PsaVehicleCoordinator):
         if not pending_command:
             return False
         if not pending_command["updates"]:
-            return (get_datetime() - pending_command["sent_at"]).total_seconds() < PENDING_ACTION_TIMEOUT
+            return (get_datetime() - pending_command["sent_at"]).total_seconds() < PENDING_ACTION_UNHEARD_TIMEOUT
         last = pending_command["updates"][-1]
         # A final status, including one booked here such as "unconfirmed",
         # ends the wait. Accepted and Forwarded keep it up for longer: the

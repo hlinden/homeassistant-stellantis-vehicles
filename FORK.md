@@ -27,6 +27,7 @@ does and what was measured on a real car.
 | A WakeUp counts when the vehicle answers | a WakeUp that ends Timeout after the vehicle has sent newer data is booked `woken`, the wake loop stops at such data, and after three failed WakeUps the queue waits 10 more minutes for data that arrives late |
 | Merge upstream 2026.11.2 | upstream split the coordinator into a shared one and one per cloud (PSA, Leapmotor, Uconnect); the fork's coordinator logic moved to `client/psa/preconditioning.py`, see below. Includes upstream's pycryptodome 4 fix, taken ahead as `fe4b103` |
 | Survive a rejected remote command token | when Stellantis rejects the MQTT refresh token, new tokens are requested with an OTP code (like upstream PR #733 and the vendor app), retried after 12, 30 and 60 minutes; only then are remote commands disabled, and the reauth asks for the SMS code instead of a full login. The enrolment requests send the `client_secret` header like the app, and a 401 in the config flow no longer crashes it (upstream #728) |
+| Merge upstream 2026.12.1 | upstream added the Stellantis "2.0" apps on the SSDP cloud (a new client, its own config flow), the `avg_speed_correction` switch, the `default_on` base switch, UTC timestamps for trips and MQTT, the OTP-before-reauth fallback (#733) and the OAuth authorization-code exchange fix (#731, form data). Carried over by hand: upstream's `PENDING_ACTION_TIMEOUT` moved 60 → 180, so the fork's `pending_action` split its "sent but nothing heard" guard out into `PENDING_ACTION_UNHEARD_TIMEOUT` (60); the base `StellantisBaseSwitch` now takes upstream's `default_on`; the MQTT refresh fallback keeps the fork's `MqttGrantsRejected` backoff instead of upstream's immediate reauth |
 
 ## Files this fork touches
 
@@ -153,7 +154,9 @@ upstream refactor that git merged without a conflict:
 - `send_command` refuses a command while another one is pending. The automatic
   clear catches that and tries again on the next update. The fork changes
   upstream's `pending_action`: a final status ends it, Accepted and Forwarded
-  keep it for 5 minutes
+  keep it for 5 minutes, and a command sent but never answered (`sent_at` only)
+  is stale after `PENDING_ACTION_UNHEARD_TIMEOUT` (60 s), not upstream's
+  `PENDING_ACTION_TIMEOUT` (180 s, which also covers the in-progress case)
 - `do_async` (now in `client_base.py`) takes `wait` as a keyword
 - `services.py` reads a device's `config_entry_id` and falls back to
   `config_entries` on HA before 2026.x; `_vehicle_display_name` lists the

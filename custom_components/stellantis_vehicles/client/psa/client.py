@@ -6,8 +6,9 @@ from copy import deepcopy
 import paho.mqtt.client as mqtt
 import json
 from uuid import uuid4
+from urllib.parse import quote
 import asyncio
-from datetime import ( datetime, timedelta )
+from datetime import ( datetime, timedelta, UTC )
 import socket
 import random
 from typing import Any
@@ -25,7 +26,7 @@ from .preconditioning import PreconditioningCoordinator
 from ...interfaces import VehiclesClient
 from ...client_base import BaseVehiclesClient
 from .otp.otp import Otp, save_otp, load_otp, ConfigException
-from ...utils import ( get_datetime, rate_limit, SENSITIVE_DATA_FILTER, log_call, resolve_mqtt_resp_data_error )
+from ...utils import ( format_utc_z, get_datetime, rate_limit, SENSITIVE_DATA_FILTER, log_call, resolve_mqtt_resp_data_error )
 from ...exceptions import ( CommunicationError, RateLimitException )
 from .mqtt_event import parse_mqtt_event
 
@@ -88,8 +89,8 @@ class MqttGrantsRejected(ConfigEntryAuthFailed):
 
 
 # Request body fields that are never logged, whatever the anonymize option:
-# the account credentials, and the OTP code (also sent as "password").
-_UNLOGGED_BODY_KEYS = ("email", "password")
+# Account credentials, the OTP sent as "password", and the authorization code.
+_UNLOGGED_BODY_KEYS = ("email", "password", "code")
 
 
 def _redact_body(body):
@@ -322,9 +323,10 @@ class StellantisOauth(StellantisBase):
 
     @log_call
     async def get_access_token(self):
-        url = self.apply_query_params(OAUTH_TOKEN_URL, OAUTH_GET_TOKEN_QUERY_PARAMS)
+        url = self.replace_placeholders(OAUTH_TOKEN_URL)
         headers = self.apply_dict_params(OAUTH_TOKEN_HEADERS)
-        token_request = await self.make_http_request(url, 'POST', headers)
+        form = self.apply_dict_params(OAUTH_GET_TOKEN_QUERY_PARAMS)
+        token_request = await self.make_http_request(url, "POST", headers, data=form)
         if "access_token" in token_request:
             self.logger_filter.add_custom_value(token_request["access_token"])
         if "refresh_token" in token_request:
@@ -710,7 +712,7 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
     async def get_vehicle_last_trip(self, vehicle, page_token=None):
         url = self.apply_query_params(CAR_API_GET_VEHICLE_TRIPS_URL, CLIENT_ID_QUERY_PARAMS, vehicle)
         headers = self.apply_dict_params(CAR_API_HEADERS)
-        limit_date = (get_datetime() - timedelta(days=1)).isoformat(timespec="seconds")
+        limit_date = format_utc_z(get_datetime() - timedelta(days=1))
         url += "&timestamps=" + limit_date + "/" + "&distance=0.1-" #+ "&pageSize=60"
         if page_token is not None:
             url += "&pageToken=" + page_token
@@ -737,8 +739,8 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
         url += "&distance=0.1-"
         if since is not None:
             if isinstance(since, datetime):
-                since = since.isoformat(timespec="seconds")
-            url += "&timestamps=" + str(since) + "/"
+                since = format_utc_z(since)
+            url += "&timestamps=" + quote(str(since), safe=":/") + "/"
         if page_token is not None:
             url += "&pageToken=" + str(page_token)
         vehicle_trips_request = await self.make_http_request(url, "GET", headers)
@@ -1107,8 +1109,10 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
                         _LOGGER.debug("Fetching updates after result code %s", result_code)
                         self.do_async(coordinator.async_refresh(), 10, wait=False)
                     if result_code == "901":
-                        _LOGGER.debug("Skip vehicle as sleep mqtt message")
-                        return
+                        # Recorded like the other in-progress steps, so the
+                        # command keeps blocking further ones while the
+                        # vehicle is being woken up (see pending_action).
+                        _LOGGER.debug("Vehicle is asleep, waiting for it to wake up")
 
                     history_code = result_code
                     resp_data = data.get("resp_data") or {}
@@ -1153,7 +1157,9 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
 
             customer_id = self.get_config("customer_id")
             topic = MQTT_REQ_TOPIC + customer_id + service
-            date = get_datetime()
+            # req_date carries a "Z" suffix, so it must be UTC: local time
+            # here sent every command 1-2 hours in the future.
+            date = datetime.now(UTC)
             if action_id is None:
                 action_id = str(uuid4()).replace("-", "") + date.strftime("%Y%m%d%H%M%S%f")[:-3]
             data = json.dumps({
