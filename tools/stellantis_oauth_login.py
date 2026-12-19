@@ -48,6 +48,7 @@ idpcvs.opel.com).  Nothing is stored.
 
 import argparse
 import base64
+import getpass
 import json
 import logging
 import re
@@ -396,22 +397,32 @@ def browser_login(app, country, email=None, password=None):
     authorize_url = build_authorize_url(app, country)
     redirect_prefix = f'{app["scheme"]}://oauth2redirect/{country.lower()}'
 
-    if email and password:
-        try:
-            from playwright.sync_api import sync_playwright
-        except ImportError:
-            LOG.info("Playwright not installed; falling back to a plain browser window")
-        else:
-            return _playwright_login(sync_playwright, authorize_url, redirect_prefix, email, password)
+    # Prefer Playwright: it captures the mymopsdk:// redirect programmatically,
+    # so xdg-open never gets a chance to swallow the URL.
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        LOG.info("Playwright not installed; opening a plain browser window instead")
+    else:
+        if not email:
+            email = input("Email: ").strip()
+        if not password:
+            password = getpass.getpass("Password: ")
+        register_secret(email)
+        register_secret(password)
+        return _playwright_login(sync_playwright, authorize_url, redirect_prefix, email, password)
 
     print(f"\nA browser window is opening:\n\n  {authorize_url}\n")
     print("Log in there - you'll be bounced through a Stellantis/Gigya login and\n"
-          "a consent page.  Only when that is all done does the address bar end\n"
-          "at:\n\n"
+          "a consent page.  When it's all done, the address bar ends at:\n\n"
           f"  {redirect_prefix}?code=…\n\n"
           "Copy that code (or the whole mymopsdk:// URL) and paste it below.\n"
-          "(A URL that still contains /am/XUI/#login/ is the START of the flow,\n"
-          "not the result - keep going until you see mymopsdk:// in the address.)")
+          "On Linux xdg-open may swallow the mymopsdk:// URL instead of leaving\n"
+          "it in the address bar - then open DevTools (F12) -> Network and copy\n"
+          "the `code=…` from the `oauth2redirect` request (or the Location header\n"
+          "of the POST /am/oauth2/authorize).  Alternatively install Playwright\n"
+          "(`pip install playwright && playwright install chromium`) and this\n"
+          "script captures the code automatically - no copying at all.")
     opened = False
     for cmd in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable",
                 "brave-browser", "microsoft-edge"):
@@ -442,14 +453,22 @@ def _playwright_login(sync_playwright, authorize_url, redirect_prefix, email, pa
     """Drive Chromium with Playwright: fill the form, capture the code."""
     captured = {}
 
+    def grab(url):
+        if url.startswith(redirect_prefix) and "url" not in captured:
+            captured["url"] = url
+
     def on_request(req):
-        if req.url.startswith(redirect_prefix) and "url" not in captured:
-            captured["url"] = req.url
+        grab(req.url)
+
+    def on_response(resp):
+        # The consent POST answers 302 with Location: mymopsdk://...?code=...
+        grab(resp.headers.get("location", ""))
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=False)
         page = browser.new_page()
         page.on("request", on_request)
+        page.on("response", on_response)
         LOG.info("opening the login in Chromium (a window will appear) ...")
         page.goto(authorize_url, wait_until="domcontentloaded")
         try:
