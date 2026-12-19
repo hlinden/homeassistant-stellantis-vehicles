@@ -80,6 +80,24 @@ Thanks to [@benbox69](https://github.com/benbox69) for creating this awesome ext
 
 </details>
 
+### This fork's login tool
+
+Since December 2026 Stellantis route the PSA-brand login through **Gigya SSO**
+(`login-idp.opel.com`) with a reCAPTCHA in front of OpenAM, so the remote
+service above (which filled the old OpenAM form) and the browser-console steps
+no longer line up with the flow.  This fork ships a standalone helper that
+reimplements the login end-to-end:
+
+```
+python3 tools/stellantis_oauth_login.py
+```
+
+It opens a Chromium window where you log in (reCAPTCHA + consent) and paste the
+resulting code back; given a `glt_` login token it runs without a browser.
+Run `--help` for the options (including `--tokens` to exchange the code on the
+spot, and `-v` for a redacted trace of every hop).  It reads `client_id` /
+`client_secret` from `configs.json`, so those never go stale.
+
 ## Commands
 To use remote commands, the "E-remote" or "Connect Plus" service must be activated and configured in the vehicle.
 

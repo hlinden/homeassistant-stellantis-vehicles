@@ -28,6 +28,7 @@ does and what was measured on a real car.
 | Merge upstream 2026.11.2 | upstream split the coordinator into a shared one and one per cloud (PSA, Leapmotor, Uconnect); the fork's coordinator logic moved to `client/psa/preconditioning.py`, see below. Includes upstream's pycryptodome 4 fix, taken ahead as `fe4b103` |
 | Survive a rejected remote command token | when Stellantis rejects the MQTT refresh token, new tokens are requested with an OTP code (like upstream PR #733 and the vendor app), retried after 12, 30 and 60 minutes; only then are remote commands disabled, and the reauth asks for the SMS code instead of a full login. The enrolment requests send the `client_secret` header like the app, and a 401 in the config flow no longer crashes it (upstream #728) |
 | Merge upstream 2026.12.1 | upstream added the Stellantis "2.0" apps on the SSDP cloud (a new client, its own config flow), the `avg_speed_correction` switch, the `default_on` base switch, UTC timestamps for trips and MQTT, the OTP-before-reauth fallback (#733) and the OAuth authorization-code exchange fix (#731, form data). Carried over by hand: upstream's `PENDING_ACTION_TIMEOUT` moved 60 → 180, so the fork's `pending_action` split its "sent but nothing heard" guard out into `PENDING_ACTION_UNHEARD_TIMEOUT` (60); the base `StellantisBaseSwitch` now takes upstream's `default_on`; the MQTT refresh fallback keeps the fork's `MqttGrantsRejected` backoff instead of upstream's immediate reauth |
+| A standalone OAuth login tool | `tools/stellantis_oauth_login.py` reimplements the PSA-brand login (Gigya SSO → OpenAM) in HTTP, for getting a fresh OAuth code when Stellantis revokes the OAuth refresh token, without the mobile app or the remote worker. Since Gigya gate the login behind a reCAPTCHA, it opens a Chromium window (you solve the reCAPTCHA and consent there) or, given a `glt_` token, runs headless. It reads `client_id`/`client_secret` from `configs.json` and redacts secrets in its `-v` log |
 
 ## Files this fork touches
 
@@ -76,6 +77,7 @@ Added, so they never conflict:
 - `docs/preconditioning.md`
 - `tests_fork/` (`run_all.sh`, `stub.py` and the suites)
 - `tools/sync-upstream.sh`
+- `tools/stellantis_oauth_login.py` (the standalone OAuth login tool)
 
 `README.md` and `info.md` are identical to upstream. The conflict risk is
 highest in `client/psa/client.py`, `translations/en.json`, where the fork adds
