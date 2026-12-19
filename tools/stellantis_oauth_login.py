@@ -404,10 +404,14 @@ def browser_login(app, country, email=None, password=None):
         else:
             return _playwright_login(sync_playwright, authorize_url, redirect_prefix, email, password)
 
-    print(f"\nA browser window is opening for the login:\n\n  {authorize_url}\n")
-    print("Log in (reCAPTCHA + consent). The browser will end at:\n\n"
+    print(f"\nA browser window is opening:\n\n  {authorize_url}\n")
+    print("Log in there - you'll be bounced through a Stellantis/Gigya login and\n"
+          "a consent page.  Only when that is all done does the address bar end\n"
+          "at:\n\n"
           f"  {redirect_prefix}?code=…\n\n"
-          "Copy that code (or the whole URL) and paste it below.")
+          "Copy that code (or the whole mymopsdk:// URL) and paste it below.\n"
+          "(A URL that still contains /am/XUI/#login/ is the START of the flow,\n"
+          "not the result - keep going until you see mymopsdk:// in the address.)")
     opened = False
     for cmd in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable",
                 "brave-browser", "microsoft-edge"):
@@ -422,9 +426,16 @@ def browser_login(app, country, email=None, password=None):
 
     value = input("OAuth code (or redirect URL): ").strip()
     m = re.search(r"(?:^|[?&])code=([^&#\s]+)", value)
-    # A bare code (no "code=" prefix) is accepted too, like the integration's
-    # extract_oauth_code: take everything before the first "&".
-    return m.group(1) if m else value.split("&", 1)[0].strip()
+    if m:
+        return m.group(1)
+    # A bare code is a short token with no URL characters (letters, digits, dashes).
+    if value and not re.search(r"[/:?#&\s=]", value):
+        return value
+    raise LoginError(
+        "that is not a code or a code URL - it looks like a login page.  Finish "
+        "the login (Gigya + consent) and paste the code from the "
+        f"{redirect_prefix}?code=… address instead."
+    )
 
 
 def _playwright_login(sync_playwright, authorize_url, redirect_prefix, email, password):
